@@ -28,12 +28,12 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 | run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
 |-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.96 m | 0.039 m | 0.09 m  | 78.2 % | 88.8 % | 13.71 m |
-| tokyo run2  |  9151 ep  |  0.81 m | 0.031 m | 0.06 m  | 86.2 % | 90.7 % |  8.54 m |
-| tokyo run3  | 15301 ep  |  0.63 m | 0.029 m | 0.06 m  | 89.7 % | 97.5 % | 12.52 m |
-| nagoya run1 |  7651 ep  |  0.99 m | 0.124 m | 0.13 m  | 81.6 % | 88.7 % | 12.62 m |
-| nagoya run2 |  9451 ep  |  1.27 m | 0.236 m | 0.37 m  | 64.0 % | 59.5 % |  4.94 m |
-| nagoya run3 |  5201 ep  |  0.39 m | 0.129 m | 0.13 m  | 66.2 % | 87.3 % |  2.02 m |
+| tokyo run1  | 11951 ep  |  0.96 m | 0.039 m | 0.09 m  | 78.4 % | 89.2 % | 14.46 m |
+| tokyo run2  |  9151 ep  |  0.80 m | 0.032 m | 0.06 m  | 86.2 % | 90.7 % |  8.44 m |
+| tokyo run3  | 15301 ep  |  0.64 m | 0.029 m | 0.06 m  | 89.7 % | 97.6 % | 13.16 m |
+| nagoya run1 |  7651 ep  |  1.17 m | 0.123 m | 0.12 m  | 81.5 % | 88.6 % | 14.81 m |
+| nagoya run2 |  9451 ep  |  1.26 m | 0.232 m | 0.37 m  | 63.6 % | 59.5 % |  4.92 m |
+| nagoya run3 |  5201 ep  |  0.37 m | 0.127 m | 0.12 m  | 66.5 % | 88.1 % |  1.83 m |
 
 ![tokyo_defaults](docs/tokyo_defaults.png)
 
@@ -97,7 +97,7 @@ Flat module layout under `src/gnss_fgo/`:
 
 ## Configuration
 
-Minimal parameter surface — `TcConfig` has only **12** physical/statistical parameters (and `BatchConfig` shares its GNSS/NHC defaults), working out of the box with defaults and overridable via env vars (`ERR_A`, `ARMODE`, `FLS_LAG`, `BATCH_SOLVER`, `LEVER_ARM`, …).
+Minimal parameter surface — `TcConfig` has only **13** physical/statistical parameters (and `BatchConfig` shares its GNSS/NHC defaults), working out of the box with defaults and overridable via env vars (`ERR_A`, `DOP_SIGMA0`, `ARMODE`, `FLS_LAG`, `BATCH_SOLVER`, `LEVER_ARM`, …). The SD Doppler sigma `DOP_SIGMA0` (default 0.03 m/s, mosaic-X5 open-sky velocity accuracy) is independent of the carrier-phase scale `ERR_A`.
 
 ## License
 

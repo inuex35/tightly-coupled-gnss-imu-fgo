@@ -36,7 +36,6 @@ _CLIGHT = 299792458.0
 _SCLKSTAB = 5e-12  # standard receiver clock stability [s/s] (RTKLIB default)
 _SNR_REF_DBHZ = 45.0  # nominal open-sky zenith C/N0 reference [dB-Hz]
 _SNR_MIN_DBHZ = 20.0
-_DOPPLER_COH_TIME_S = 0.02  # GPS L1 C/A 50 bps nav-bit coherent integration [s]
 
 
 def _snr_var_scale(snr_dbhz):
@@ -254,11 +253,6 @@ def _doppler_rows(tc, obs, obs_sd, rs, vs, sat, el, iu):
     return rows
 
 
-def sd_doppler_sigma(err_a: float) -> float:
-    """Base SD Doppler velocity σ [m/s] from carrier-phase scale ``err_a``."""
-    return float(np.sqrt(2.0) * err_a / _DOPPLER_COH_TIME_S)
-
-
 def sd_doppler_sat_sigma(sigma0: float, snr_dbhz: float) -> float:
     """Per-satellite SNR-weighted SD Doppler σ [m/s]."""
     return sigma0 * float(np.sqrt(_snr_var_scale(snr_dbhz)))
@@ -269,7 +263,7 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
     """Add clock-free SD Doppler factors against the highest-SNR reference sat."""
     if key_idx is None:
         return
-    sigma = sd_doppler_sigma(tc.cfg.err_a)
+    sigma = float(tc.cfg.dop_sigma0)
 
     rows = _doppler_rows(tc, obs, obs_sd, rs, vs, sat, el, iu)
     if len(rows) < 2:
