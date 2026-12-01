@@ -28,16 +28,27 @@ def _find_gtsam_pkg_dir() -> Path:
 
 
 def _find_gtsam_lib(gtsam_pkg_dir: Path) -> tuple[Path, Path]:
-    """Return (lib_dir, lib_file) for custom (gtsam/libgtsam*.so*) or PyPI (gtsam.libs/libgtsam*.so*)."""
+    """Return (lib_dir, lib_file) for custom (gtsam/libgtsam*.so*) or wheel (.libs/libgtsam*.so*)."""
     direct = gtsam_pkg_dir / "libgtsam.so"
     if direct.exists():
         return gtsam_pkg_dir, direct
-    for search_dir in (gtsam_pkg_dir, gtsam_pkg_dir.parent / "gtsam.libs"):
+
+    # PyPI wheels such as gtsam-develop bundle libs in <name>.libs directories.
+    found: list[tuple[Path, Path]] = []
+    for search_dir in [gtsam_pkg_dir, *sorted(gtsam_pkg_dir.parent.glob("gtsam*.libs"))]:
         if search_dir.is_dir():
-            matches = sorted(search_dir.glob("libgtsam*.so*"))
-            if matches:
-                return search_dir, matches[0]
-    raise RuntimeError(f"Could not find libgtsam shared library under {gtsam_pkg_dir}")
+            found += [(search_dir, m) for m in sorted(search_dir.glob("libgtsam*.so*"))]
+    if not found:
+        raise RuntimeError(f"Could not find libgtsam shared library under {gtsam_pkg_dir}")
+
+    # Prefer the library whose file name carries the installed distribution version,
+    # which disambiguates gtsam vs gtsam-develop when both are present.
+    ver = _find_gtsam_version(gtsam_pkg_dir)
+    if ver:
+        for lib_dir, lib_file in found:
+            if ver in lib_file.name:
+                return lib_dir, lib_file
+    return found[0]
 
 
 def _has_tbb_symbols(lib_path: Path) -> bool:
@@ -48,14 +59,20 @@ def _has_tbb_symbols(lib_path: Path) -> bool:
 
 
 def _find_gtsam_version(gtsam_pkg_dir: Path) -> str | None:
-    try:
-        from importlib.metadata import version
-        return version("gtsam")
-    except Exception:
-        for dist_info in gtsam_pkg_dir.parent.glob("gtsam-*.dist-info"):
-            name = dist_info.name
-            if name.startswith("gtsam-") and name.endswith(".dist-info"):
-                return name[len("gtsam-"):-len(".dist-info")]
+    from importlib.metadata import PackageNotFoundError, version
+
+    for dist in ("gtsam-develop", "gtsam"):
+        try:
+            return version(dist)
+        except PackageNotFoundError:
+            pass
+    for dist_info in sorted(gtsam_pkg_dir.parent.glob("gtsam*dist-info")):
+        name = dist_info.name
+        if name.endswith(".dist-info"):
+            stem = name[:-len(".dist-info")]
+            for prefix in ("gtsam_develop-", "gtsam-"):
+                if stem.startswith(prefix):
+                    return stem[len(prefix):]
     return None
 
 

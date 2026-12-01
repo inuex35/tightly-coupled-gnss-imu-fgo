@@ -1,13 +1,11 @@
 numpy
 
-# NOTE — two dependencies deliberately do NOT come from PyPI:
+# NOTE — dependencies that deliberately do NOT come from a stable PyPI release:
 #
-# gtsam: this pipeline needs the custom factors (DD PR/CP, Doppler,
-# SD Doppler, NHC), which the stock PyPI 'gtsam' wheel lacks. Install
-# the prebuilt wheel from inuex35/gtsam (branch custom/develop,
-# re-merged with upstream weekly):
-#   gh release download custom-wheels-latest -R inuex35/gtsam -p '*cp312*manylinux*' -D wheels
-#   pip install "$(ls wheels/*.whl | sort | tail -1)"
+# gtsam: NHC factors (NhcFactor / NhcFactorCalib) are in GTSAM develop but
+# not in the 4.3.0 stable wheel. Pin an official develop snapshot that
+# provides the Rot3-based NhcFactorCalib.
+gtsam-develop==4.3.2.dev202611292359
 #
 # cssrlib: upstream lacks prepare_double_difference_measurements /
 # base_process_dd_only (the layered DD-only RTK core this pipeline

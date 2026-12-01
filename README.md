@@ -18,7 +18,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
 - **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
-- **GTSAM**: DD factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html)); NHC / SD Doppler pending
+- **GTSAM**: DD factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html)); NHC in develop / SD Doppler local
 
 ## Results
 
@@ -60,7 +60,7 @@ Linux x86_64, Python 3.12 (`g++`, `git`, `libboost-dev` required to build `gnss_
 
 ```bash
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install numpy matplotlib setuptools gtsam
+uv pip install numpy matplotlib setuptools "gtsam-develop==4.3.2.dev202611292359"
 uv pip install "cssrlib @ git+https://github.com/inuex35/cssrlib.git@6f7a56caf3e4eb5e8cd6159e8456a785110d8d09"
 uv pip install --no-build-isolation --no-deps -e .
 ```
