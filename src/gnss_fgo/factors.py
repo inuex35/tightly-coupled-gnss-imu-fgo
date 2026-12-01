@@ -5,7 +5,6 @@ import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
 from ._extra_factors import (
-    NhcFactorCalib,
     SingleDifferenceDopplerFactorArm,
 )
 from .utils import cauchy_noise, get_wavelengths
@@ -329,7 +328,7 @@ def add_nhc_factor(tc, graph, key_idx, gyro_mean=None):
         omega = np.zeros(3)
     noise = gtsam.noiseModel.Diagonal.Sigmas(
         np.array([sig_lat, sig_vert]))
-    graph.add(NhcFactorCalib(
+    graph.add(gtsam.NhcFactorCalib(
         tc.Pose(key_idx), tc.Vel(key_idx), tc.Mount(key_idx), omega,
         np.asarray(lever, dtype=float), noise))
     return True

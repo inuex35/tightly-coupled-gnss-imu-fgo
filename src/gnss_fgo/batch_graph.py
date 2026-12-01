@@ -7,7 +7,6 @@ import numpy as np
 from gtsam.symbol_shorthand import B, N, V, X
 
 from ._extra_factors import (
-    NhcFactorCalib,
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
 )
@@ -190,7 +189,7 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
     graph.add(gtsam.PriorFactorRot3(MOUNT, gtsam.Rot3(), gtsam.noiseModel.Diagonal.Sigmas(
         np.array([0.01, 0.1, 0.1]))))
     for k in range(n_ep):
-        graph.add(NhcFactorCalib(X(k), V(k), MOUNT, omega[k], np.zeros(3),
+        graph.add(gtsam.NhcFactorCalib(X(k), V(k), MOUNT, omega[k], np.zeros(3),
                                  nhc_noise))
 
     graph.add(gtsam.PriorFactorPose3(X(0), poses[0], gtsam.noiseModel.Diagonal.Sigmas(
