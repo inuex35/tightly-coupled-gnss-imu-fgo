@@ -244,19 +244,15 @@ def antenna_ecef(values, ecef_T_nav, n_ep, lever):
 
 def residuals(graph, values, idx):
     """Unwhitened residuals [m, m, m/s] of the DD PR / DD CP / SD Doppler factors."""
-    def res(ids, dop=False):
+    def res(ids):
         out = np.full(len(ids), np.nan)
         for j, i in enumerate(ids):
             f = graph.at(int(i))
             if f is None:
                 continue
-            if dop:
-                k = int(idx["dop_k"][j])
-                out[j] = f.evaluateError(values.atPose3(X(k)), values.atVector(V(k)))[0]
-            else:
-                out[j] = f.unwhitenedError(values)[0]
+            out[j] = f.unwhitenedError(values)[0]
         return out
-    return res(idx["pr"]), res(idx["cp"]), res(idx["dop"], dop=True)
+    return res(idx["pr"]), res(idx["cp"]), res(idx["dop"])
 
 
 # ── Whole-run LM solver ───────────────────────────────────────────────
