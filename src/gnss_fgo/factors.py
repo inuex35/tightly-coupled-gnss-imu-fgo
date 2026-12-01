@@ -289,7 +289,7 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
         graph.add(gtsam.SingleDifferenceDopplerFactorArm(
             tc.Pose(key_idx), tc.Vel(key_idx),
             row[3], ref[3],
-            row[4],
+            row[4], ref[4],
             np.asarray(row[1], dtype=float), np.asarray(row[2], dtype=float),
             np.asarray(ref[1], dtype=float), np.asarray(ref[2], dtype=float),
             rr, lever, tc.ecef_T_nav, omega,

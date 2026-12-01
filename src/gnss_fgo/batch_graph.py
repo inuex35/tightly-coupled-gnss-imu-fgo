@@ -85,7 +85,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
             if j == ir:
                 continue
             graph.add(gtsam.SingleDifferenceDopplerFactor(
-                V(k), t[D_HZ], ref[D_HZ], t[D_LAM],
+                V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
                 gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
                 gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
                 pos0_pt, huber_noise(np.hypot(s_t, s_ref), cfg.huber_dop), 0.0, 0.0))
@@ -227,7 +227,7 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
             idx["dop"].append(graph.size())
             idx["dop_k"].append(k)
             graph.add(gtsam.SingleDifferenceDopplerFactorArm(
-                X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM],
+                X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
                 gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
                 gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
                 rr, lever, ecef_T_nav, gtsam.Point3(*omega[k]),
