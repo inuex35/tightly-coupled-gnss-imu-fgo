@@ -4,9 +4,6 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
-from ._extra_factors import (
-    SingleDifferenceDopplerFactorArm,
-)
 from .utils import cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
