@@ -1,12 +1,9 @@
 numpy
 
-# NOTE — dependencies that deliberately do NOT come from a stable PyPI release:
-#
-# gtsam: NHC factors (NhcFactor / NhcFactorCalib) are in GTSAM develop but
-# not in the 4.3.0 stable wheel. Pin an official develop snapshot that
-# provides the Rot3-based NhcFactorCalib.
-gtsam-develop==4.3.2.dev202611292359
-#
+# gtsam: installed from PyPI. `gtsam-develop` provides the upstream
+# NHC and between-satellite SD Doppler factors used by this pipeline.
+gtsam-develop
+
 # cssrlib: upstream lacks prepare_double_difference_measurements /
 # base_process_dd_only (the layered DD-only RTK core this pipeline
 # drives). Pinned to a commit for reproducibility:

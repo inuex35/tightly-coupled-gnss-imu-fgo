@@ -18,7 +18,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
 - **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
-- **GTSAM**: DD factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html)); NHC in develop / SD Doppler local
+- **GTSAM**: DD, NHC, and SD Doppler factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html))
 
 ## Results
 
@@ -28,12 +28,12 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 | run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
 |-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.96 m | 0.039 m | 0.09 m  | 78.1 % | 88.6 % | 13.91 m |
-| tokyo run2  |  9151 ep  |  0.84 m | 0.032 m | 0.06 m  | 86.2 % | 90.7 % |  9.16 m |
-| tokyo run3  | 15301 ep  |  0.69 m | 0.029 m | 0.06 m  | 89.7 % | 97.6 % | 13.66 m |
-| nagoya run1 |  7651 ep  |  0.74 m | 0.122 m | 0.12 m  | 81.6 % | 88.6 % |  8.31 m |
-| nagoya run2 |  9451 ep  |  1.24 m | 0.232 m | 0.36 m  | 63.6 % | 59.6 % |  4.73 m |
-| nagoya run3 |  5201 ep  |  0.35 m | 0.127 m | 0.13 m  | 66.7 % | 88.1 % |  1.69 m |
+| tokyo run1  | 11951 ep  |  0.96 m | 0.039 m | 0.09 m  | 78.2 % | 88.8 % | 13.71 m |
+| tokyo run2  |  9151 ep  |  0.81 m | 0.031 m | 0.06 m  | 86.2 % | 90.7 % |  8.54 m |
+| tokyo run3  | 15301 ep  |  0.63 m | 0.029 m | 0.06 m  | 89.7 % | 97.5 % | 12.52 m |
+| nagoya run1 |  7651 ep  |  0.99 m | 0.124 m | 0.13 m  | 81.6 % | 88.7 % | 12.62 m |
+| nagoya run2 |  9451 ep  |  1.27 m | 0.236 m | 0.37 m  | 64.0 % | 59.5 % |  4.94 m |
+| nagoya run3 |  5201 ep  |  0.39 m | 0.129 m | 0.13 m  | 66.2 % | 87.3 % |  2.02 m |
 
 ![tokyo_defaults](docs/tokyo_defaults.png)
 
@@ -56,16 +56,14 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 ## Quick start
 
-Linux x86_64, Python 3.12 (`g++`, `git`, `libboost-dev` required to build `gnss_fgo._extra_factors`):
+Linux x86_64, Python 3.12:
 
 ```bash
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install numpy matplotlib setuptools "gtsam-develop==4.3.2.dev202611292359"
+uv pip install numpy matplotlib setuptools gtsam-develop
 uv pip install "cssrlib @ git+https://github.com/inuex35/cssrlib.git@6f7a56caf3e4eb5e8cd6159e8456a785110d8d09"
-uv pip install --no-build-isolation --no-deps -e .
+uv pip install -e .
 ```
-
-(`setup.py` fetches GTSAM headers into `/tmp/gnss_fgo_gtsam_headers` and links against your installed `libgtsam.so`; set `GTSAM_SRC_DIR` / `GTSAM_BUILD_DIR` to use a local tree.)
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
 
