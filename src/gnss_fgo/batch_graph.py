@@ -6,10 +6,7 @@ import gtsam
 import numpy as np
 from gtsam.symbol_shorthand import B, N, V, X
 
-from ._extra_factors import (
-    SingleDifferenceDopplerFactor,
-    SingleDifferenceDopplerFactorArm,
-)
+
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
     D_SATPOS, D_SATVEL, D_SNR, EPOCH, LAM, PR_BR, PR_BT, PR_RR, PR_RT,
@@ -87,11 +84,11 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
         for j, (t, s_t) in enumerate(zip(d, sigmas)):
             if j == ir:
                 continue
-            graph.add(SingleDifferenceDopplerFactor(
-                V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
+            graph.add(gtsam.SingleDifferenceDopplerFactor(
+                V(k), t[D_HZ], ref[D_HZ], t[D_LAM],
                 gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
                 gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-                pos0_pt, 0.0, 0.0, huber_noise(np.hypot(s_t, s_ref), cfg.huber_dop)))
+                pos0_pt, huber_noise(np.hypot(s_t, s_ref), cfg.huber_dop), 0.0, 0.0))
     return graph, init
 
 
@@ -229,12 +226,12 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
                 continue
             idx["dop"].append(graph.size())
             idx["dop_k"].append(k)
-            graph.add(SingleDifferenceDopplerFactorArm(
-                X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
+            graph.add(gtsam.SingleDifferenceDopplerFactorArm(
+                X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM],
                 gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
                 gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-                rr, lever, ecef_T_nav, gtsam.Point3(*omega[k]), 0.0, 0.0,
-                dop_noise(np.hypot(s_t, s_ref))))
+                rr, lever, ecef_T_nav, gtsam.Point3(*omega[k]),
+                dop_noise(np.hypot(s_t, s_ref)), 0.0, 0.0))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
     return graph, init, ecef_T_nav, idx
 
