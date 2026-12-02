@@ -1,5 +1,7 @@
 """ImuGnssTc — single-phase IMU/GNSS tightly-coupled FGO runner & epoch flow."""
 
+import logging
+
 import gtsam
 import numpy as np
 from cssrlib.gnss import time2gpst, timediff
@@ -40,6 +42,33 @@ def update_smoother(tc, graph, values, key_idx):
     tc.isam2.update(graph, values, ts)
 
 
+_log = logging.getLogger(__name__)
+
+
+def _record_marginal_stds(tc, new_est, key_idx, info):
+    """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
+    has_mount = new_est.exists(tc.Mount(key_idx))
+    if has_mount:
+        info['mount_rpy_deg'] = np.rad2deg(
+            new_est.atRot3(tc.Mount(key_idx)).rpy())
+    try:
+        pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
+        info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
+        info['pose_pos_std'] = np.sqrt(np.maximum(pcov[3:], 0.0))
+        vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
+        info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
+        bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
+        info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
+        info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
+        if has_mount:
+            mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
+            info['mount_std_deg'] = np.rad2deg(
+                np.sqrt(np.maximum(mcov, 0.0)))
+    except RuntimeError as ex:
+        info['cov_error'] = str(ex)
+        _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
+
+
 def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
     """Update FixedLagSmoother and return (pose_tc, ecef_tc, early_result)."""
     try:
@@ -58,23 +87,7 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
     info['pose_rpy_deg'] = np.rad2deg(pose_tc.rotation().rpy())
     info['pose_enu'] = enu_tc
     info['vel_enu'] = np.asarray(new_est.atVector(tc.Vel(key_idx)), dtype=float)
-    try:
-        pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
-        info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
-        info['pose_pos_std'] = np.sqrt(np.maximum(pcov[3:], 0.0))
-        vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
-        info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
-        bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
-        info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
-        info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
-        if new_est.exists(tc.Mount(key_idx)):
-            info['mount_rpy_deg'] = np.rad2deg(
-                new_est.atRot3(tc.Mount(key_idx)).rpy())
-            mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
-            info['mount_std_deg'] = np.rad2deg(
-                np.sqrt(np.maximum(mcov, 0.0)))
-    except RuntimeError:
-        pass
+    _record_marginal_stds(tc, new_est, key_idx, info)
     return pose_tc, ecef_tc, None
 
 

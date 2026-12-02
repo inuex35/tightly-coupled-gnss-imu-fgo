@@ -1,5 +1,7 @@
 """GTSAM factor builders (DDPR, DDCP, SD Doppler, NHC)."""
 
+from dataclasses import dataclass
+
 import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
@@ -113,42 +115,46 @@ def _resolve_arc_amb_key(tc, graph, values, new_amb, existing_estimate, sat_id, 
     return tc.N(sat_id, freq, st.amb_gen)
 
 
-def _build_cp_pair(tc, graph, values, obs, obsb, iu, ir_map, key_pose, lever,
-                   new_amb, existing_estimate,
-                   visible_sat_freqs, seeded_sat_freqs,
-                   sys_id, ref_idx, j_idx, ref_sat, j_sat, f,
-                   lams, sat_pts, pr_obs, sigma):
-    if sys_id == uGNSS.GLO or f >= len(lams) or lams[f] <= 0:
-        return 0
-    lam = lams[f]
-    cp_ref_r = obs.L[iu[ref_idx], f] * lam
-    cp_ref_b = obsb.L[ir_map[ref_sat], f] * lam
-    cp_j_r = obs.L[iu[j_idx], f] * lam
-    cp_j_b = obsb.L[ir_map[j_sat], f] * lam
-    if cp_ref_r == 0 or cp_ref_b == 0 or cp_j_r == 0 or cp_j_b == 0:
-        return 0
+@dataclass
+class _DdGraphCtx:
+    """Shared graph, state, and ambiguity bookkeeping for one DD epoch."""
 
-    visible_sat_freqs.add((int(ref_sat), int(f)))
-    visible_sat_freqs.add((int(j_sat), int(f)))
+    tc: object
+    graph: object
+    values: object
+    key_pose: int
+    lever: object
+    existing_estimate: object
+    new_amb: dict
+    visible_sat_freqs: set
+    seeded_sat_freqs: set
+
+
+def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
+                   sat_pts, pr_obs, cp_obs, sigma):
+    """Add ambiguity priors and one DoubleDifferenceCarrierPhaseFactorArm."""
+    cp_ref_r, cp_ref_b, cp_j_r, cp_j_b = cp_obs
+    ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
+    ctx.visible_sat_freqs.add((int(j_sat), int(f)))
 
     key_n_ref = _resolve_arc_amb_key(
-        tc, graph, values, new_amb, existing_estimate, ref_sat, f)
+        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, ref_sat, f)
     key_n_j = _resolve_arc_amb_key(
-        tc, graph, values, new_amb, existing_estimate, j_sat, f)
+        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, j_sat, f)
     pr_ref_r, pr_ref_b, pr_j_r, pr_j_b = pr_obs
     init_dd_ambiguity_priors(
-        tc, graph, values, new_amb,
-        existing_estimate, f, lam,
+        ctx.tc, ctx.graph, ctx.values, ctx.new_amb,
+        ctx.existing_estimate, f, lam,
         ((ref_sat, key_n_ref, cp_ref_r, cp_ref_b, pr_ref_r, pr_ref_b),
          (j_sat, key_n_j, cp_j_r, cp_j_b, pr_j_r, pr_j_b)),
-        seeded_keys=seeded_sat_freqs)
+        seeded_keys=ctx.seeded_sat_freqs)
 
     ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
-    graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        key_pose, key_n_ref, key_n_j,
+    ctx.graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+        ctx.key_pose, key_n_ref, key_n_j,
         cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
-        ref_pt, j_pt, ref_base_pt, j_base_pt, tc.base_pt, lam,
-        lever, tc.ecef_T_nav, cauchy_noise(sigma)))
+        ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam,
+        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma)))
     return 1
 
 
@@ -161,7 +167,11 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         return 0, set(), set()
     nf = tc.nav.nf
     dt_s = float(tc._epoch_dt)
-    visible_sat_freqs, seeded_sat_freqs, new_amb = set(), set(), {}
+    ctx = _DdGraphCtx(
+        tc=tc, graph=graph, values=values, key_pose=key_pose, lever=lever,
+        existing_estimate=existing_estimate, new_amb={},
+        visible_sat_freqs=set(), seeded_sat_freqs=set(),
+    )
     n_dd = 0
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
@@ -210,17 +220,23 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
                     tc.ecef_T_nav, cauchy_noise(sigma_pr)))
                 n_dd += 1
-                if obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0:
+                if (sys_id == uGNSS.GLO or f >= len(lams) or lams[f] <= 0
+                        or obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0):
+                    continue
+                lam = lams[f]
+                cp_obs = (
+                    obs.L[iu[ref_idx], f] * lam,
+                    obsb.L[ir_map[ref_sat], f] * lam,
+                    obs.L[iu[j_idx], f] * lam,
+                    obsb.L[ir_map[j_sat], f] * lam,
+                )
+                if 0 in cp_obs:
                     continue
                 n_dd += _build_cp_pair(
-                    tc, graph, values, obs, obsb, iu, ir_map, key_pose, lever,
-                    new_amb, existing_estimate,
-                    visible_sat_freqs, seeded_sat_freqs,
-                    sys_id, ref_idx, j_idx, ref_sat, j_sat, f,
-                    lams, sat_pts, pr_obs, sigma_cp)
-    for (s, f), k in new_amb.items():
+                    ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
+    for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
-    return n_dd, visible_sat_freqs, seeded_sat_freqs
+    return n_dd, ctx.visible_sat_freqs, ctx.seeded_sat_freqs
 
 
 # ── Single-differenced Doppler factors ────────────────────────────────
