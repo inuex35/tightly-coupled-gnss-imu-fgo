@@ -183,8 +183,6 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                     if kk == ridx:
                         continue
                     st, iut, irt = int(dd.sat[kk]), dd.iu[kk], dd.ir[kk]
-                    lam_t = (get_wavelengths(obs, st, glo_ch=nav.glo_ch)[f]
-                             if sys_ == uGNSS.GLO else lam_r)
                     has_sr, has_sb = hasattr(obs, "S"), hasattr(obsb, "S")
                     snrs = (
                         obs.S[iur, f] if has_sr else 0.0,
