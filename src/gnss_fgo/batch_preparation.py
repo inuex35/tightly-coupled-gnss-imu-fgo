@@ -105,7 +105,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     arc_of, last_used, last_gf, last_dop = {}, {}, {}, {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
-    for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff)):
+    for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)):
         if max_epochs and ne >= max_epochs:
             break
         k = len(tow)
