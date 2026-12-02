@@ -60,9 +60,8 @@ Linux x86_64, Python 3.12:
 
 ```bash
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install numpy matplotlib setuptools gtsam-develop
-uv pip install "cssrlib @ git+https://github.com/inuex35/cssrlib.git@6f7a56caf3e4eb5e8cd6159e8456a785110d8d09"
-uv pip install -e .
+uv pip install gtsam-develop
+uv pip install -e ".[plot]"
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
