@@ -229,7 +229,4 @@ def save(path, data):
 
 def load(path):
     z = np.load(path)
-    out = {key: z[key] for key in ("rows", "dop", "tow", "rb", "pos0")}
-    out["pr_rows"] = (z["pr_rows"] if "pr_rows" in z
-                      else np.empty((0, N_DD_COLS), dtype=float))
-    return out
+    return {key: z[key] for key in ("rows", "pr_rows", "dop", "tow", "rb", "pos0")}

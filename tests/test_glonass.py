@@ -39,10 +39,3 @@ def test_glonass_ddpr_and_doppler_without_ddcp():
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
     assert len(seq_dop) == len(batch_dop) == 3
     assert seq_dop[0][4] != seq_dop[1][4] and batch_dop[0][bp.D_LAM] != batch_dop[1][bp.D_LAM]
-
-
-def test_batch_load_pr_rows_fallback(tmp_path):
-    p = tmp_path / "legacy.npz"
-    bp.save(str(p), dict(rows=np.zeros((0, bp.N_DD_COLS)), dop=np.zeros((0, bp.N_DOP_COLS)),
-                         tow=np.array([0.0]), rb=np.zeros(3), pos0=np.zeros(3)))
-    assert bp.load(str(p))["pr_rows"].shape == (0, bp.N_DD_COLS)
