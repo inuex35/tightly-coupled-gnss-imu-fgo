@@ -97,7 +97,7 @@ Flat module layout under `src/gnss_fgo/`:
 
 ## Configuration
 
-Minimal parameter surface — `TcConfig` has only **13** physical/statistical parameters (and `BatchConfig` shares its GNSS/NHC defaults), working out of the box with defaults and overridable via env vars (`ERR_A`, `DOP_SIGMA0`, `ARMODE`, `FLS_LAG`, `BATCH_SOLVER`, `LEVER_ARM`, …). The SD Doppler sigma `DOP_SIGMA0` (default 0.03 m/s, mosaic-X5 open-sky velocity accuracy) is independent of the carrier-phase scale `ERR_A`.
+Minimal parameter surface — `TcConfig` has only **13** physical/statistical parameters (and `BatchConfig` shares its GNSS/NHC defaults), working out of the box with defaults and overridable via env vars (`ERR_A`, `DOP_SIGMA0`, `ARMODE`, `FLS_LAG`, `BATCH_SOLVER`, `LEVER_ARM`, …).
 
 ## License
 
