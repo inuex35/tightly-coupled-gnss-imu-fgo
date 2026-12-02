@@ -200,9 +200,10 @@ class AmbiguityResolver:
             members = sorted(by_group[group])
             if len(members) < 2:
                 continue
-            ref = members[0]
-            for key in members[1:]:
-                pairs.append((ref, key))
+            ref = max(members, key=lambda k: elevations.get(k[0], -np.inf))
+            for key in members:
+                if key != ref:
+                    pairs.append((ref, key))
         return pairs
 
     def resolve(self, float_values, covariance, keys, elevations,
