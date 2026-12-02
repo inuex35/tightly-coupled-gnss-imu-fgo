@@ -44,7 +44,7 @@ def add_ambiguities(graph, init, rows, sig_amb):
     return seen
 
 
-def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
+def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None):
     """PR + CP + SD-Doppler + WNOA GNSS-only graph for initial trajectory."""
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
@@ -72,6 +72,12 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
             X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
             r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base, lam,
             huber_noise(cfg.sig_cp * w, cfg.huber)))
+    for r in (pr_rows if pr_rows is not None else ()):
+        k, w = int(r[EPOCH]), r[WEIGHT]
+        sr, st, sbr, sbt = sat_points(r)
+        graph.add(gtsam.DoubleDifferencePseudorangeFactor(
+            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
+            huber_noise(cfg.sig_pr * w, cfg.huber)))
     starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
     for k in range(n_ep):
         d = dop[starts[k]:starts[k + 1]]
@@ -209,6 +215,13 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
             X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
             r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
             lam, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
+    for r in meas.get("pr_rows", ()):
+        k, w = int(r[EPOCH]), r[WEIGHT]
+        sr, st, sbr, sbt = sat_points(r)
+        idx["pr"].append(graph.size())
+        graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
+            lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
 
     starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
     for k in range(n_ep):

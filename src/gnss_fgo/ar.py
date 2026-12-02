@@ -11,7 +11,7 @@ from cssrlib.core.mlambda import (
     reduction,
     sr_boost,
 )
-from cssrlib.gnss import sat2prn
+from cssrlib.gnss import sat2prn, uGNSS
 
 from .utils import huber_noise, sorted_amb_items
 
@@ -56,6 +56,7 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
     for (s, f), k in key_of.items():
         sf = (int(s), int(f))
         if (int(s) in present and est.exists(k)
+                and sat2prn(int(s))[0] != uGNSS.GLO
                 and (s, f) not in seeded
                 and (not cp_visible or sf in cp_visible)):
             keys.append(sf)

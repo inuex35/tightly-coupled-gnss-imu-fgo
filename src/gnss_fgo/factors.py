@@ -249,8 +249,6 @@ def _doppler_rows(tc, obs, obs_sd, rs, vs, sat, el, iu):
     has_s = hasattr(obs, "S")
     for si, i_obs in enumerate(iu):
         s = int(sat[si])
-        if sat2prn(s)[0] == uGNSS.GLO:
-            continue
         if i_obs >= obs.D.shape[0]:
             continue
         lams = None
