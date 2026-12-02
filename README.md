@@ -59,9 +59,9 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 Linux x86_64, Python 3.12:
 
 ```bash
-uv venv --python 3.12 && source .venv/bin/activate
+uv venv && source .venv/bin/activate
 uv pip install gtsam-develop
-uv pip install -e ".[plot]"
+uv pip install -e .
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
