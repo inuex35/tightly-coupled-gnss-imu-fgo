@@ -146,17 +146,9 @@ def ffrt_ratio_threshold(nb: int, p0: float = 0.001,
                          thresar_min: float = _FFRT_MIN_RATIO,
                          thresar_max: float = _FFRT_MAX_RATIO) -> float:
     """Dimension-adaptive FFRT ratio threshold for ``nb`` DD candidates."""
-    nb1 = min(int(nb), 50)
-    coeff = []
-    for row in _FFRT_POLY_COEFFS:
-        c = row[0]
-        for kj in range(1, 5):
-            c = c * p0 + row[kj]
-        coeff.append(c)
-    th = coeff[0]
-    for ki in range(1, 3):
-        th = th / (nb1 + 1) + coeff[ki]
-    return min(max(th, thresar_min), thresar_max)
+    coeff = np.polyval(np.asarray(_FFRT_POLY_COEFFS).T, p0)
+    th = np.polyval(coeff, 1.0 / (min(int(nb), 50) + 1))
+    return float(np.clip(th, thresar_min, thresar_max))
 
 
 class AmbiguityResolver:
