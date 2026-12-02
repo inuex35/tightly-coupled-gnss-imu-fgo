@@ -6,7 +6,7 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
-from .utils import cauchy_noise, get_wavelengths
+from .utils import GLO_PR_EFACT, cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
 
@@ -215,6 +215,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
                 sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
+                if sys_id == uGNSS.GLO:
+                    sigma_pr *= GLO_PR_EFACT
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
                 graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
                     key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,

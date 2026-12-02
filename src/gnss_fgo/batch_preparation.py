@@ -12,7 +12,7 @@ from cssrlib.rtk import rtkpos
 from .config import _TC_DEFAULTS
 from .factors import _is_bds_geo, dd_snr_weight
 from .slip import detect_dop_slip, detect_gf_slip
-from .utils import auto_detect_signals, get_wavelengths
+from .utils import GLO_PR_EFACT, auto_detect_signals, get_wavelengths
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
@@ -193,6 +193,8 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                         obsb.S[irt, f] if has_sb else 0.0,
                     )
                     w = dd_snr_weight(snrs)
+                    if sys_ == uGNSS.GLO:
+                        w *= GLO_PR_EFACT
                     if sys_ != uGNSS.GLO and lam_r > 0.0 and has_cp_r and 0.0 not in (obs.L[iut, f], obsb.L[irt, f]):
                         a_tgt = arc(st, f, iut, irt)
                         used_now.append((st, f))
