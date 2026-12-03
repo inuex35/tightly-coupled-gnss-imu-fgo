@@ -1,5 +1,6 @@
 """Batch graph construction and whole-run LM solver."""
 
+from itertools import chain
 import time
 
 import gtsam
@@ -22,7 +23,19 @@ def sat_points(r):
             gtsam.Point3(*r[SAT_BR]), gtsam.Point3(*r[SAT_BT]))
 
 
-# ── GNSS-only batch graph ─────────────────────────────────────────────
+def _iter_sd_doppler(dop, n_ep, dop_sigma0):
+    """Yield (k, tgt_row, ref_row, sd_sigma) for each non-ref SD Doppler pair."""
+    starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
+    for k in range(n_ep):
+        d = dop[starts[k]:starts[k + 1]]
+        if len(d) < 2:
+            continue
+        sigmas = [sd_doppler_sat_sigma(dop_sigma0, t[D_SNR]) for t in d]
+        ir = int(np.argmin(sigmas))
+        ref, s_ref = d[ir], sigmas[ir]
+        for j, (t, s_t) in enumerate(zip(d, sigmas)):
+            if j != ir:
+                yield k, t, ref, float(np.hypot(s_t, s_ref))
 
 GNSS_DIMS = {"x": 3, "v": 3, "n": 1}
 
@@ -65,35 +78,22 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None):
     for r in rows:
         k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
-        graph.add(gtsam.DoubleDifferencePseudorangeFactor(
-            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
-            huber_noise(cfg.sig_pr * w, cfg.huber)))
         graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
             X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
             r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base, lam,
             huber_noise(cfg.sig_cp * w, cfg.huber)))
-    for r in (pr_rows if pr_rows is not None else ()):
+    for r in chain(rows, pr_rows if pr_rows is not None else ()):
         k, w = int(r[EPOCH]), r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
         graph.add(gtsam.DoubleDifferencePseudorangeFactor(
             X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
             huber_noise(cfg.sig_pr * w, cfg.huber)))
-    starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
-    for k in range(n_ep):
-        d = dop[starts[k]:starts[k + 1]]
-        if len(d) < 2:
-            continue
-        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR]) for t in d]
-        ir = int(np.argmin(sigmas))
-        ref, s_ref = d[ir], sigmas[ir]
-        for j, (t, s_t) in enumerate(zip(d, sigmas)):
-            if j == ir:
-                continue
-            graph.add(gtsam.SingleDifferenceDopplerFactor(
-                V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
-                gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-                gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-                pos0_pt, huber_noise(np.hypot(s_t, s_ref), cfg.huber_dop), 0.0, 0.0))
+    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
+        graph.add(gtsam.SingleDifferenceDopplerFactor(
+            V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
+            gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
+            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
+            pos0_pt, huber_noise(sig, cfg.huber_dop), 0.0, 0.0))
     return graph, init
 
 
@@ -205,16 +205,12 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
     for r in rows:
         k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
-        idx["pr"].append(graph.size())
-        graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
-            lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
         idx["cp"].append(graph.size())
         graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
             X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
             r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
             lam, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
-    for r in meas.get("pr_rows", ()):
+    for r in chain(rows, meas.get("pr_rows", ())):
         k, w = int(r[EPOCH]), r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
         idx["pr"].append(graph.size())
@@ -222,26 +218,15 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
             X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
             lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
 
-    starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
-    for k in range(n_ep):
-        d = dop[starts[k]:starts[k + 1]]
-        if len(d) < 2:
-            continue
-        rr = gtsam.Point3(*ant_ecef[k])
-        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR]) for t in d]
-        ir = int(np.argmin(sigmas))
-        ref, s_ref = d[ir], sigmas[ir]
-        for j, (t, s_t) in enumerate(zip(d, sigmas)):
-            if j == ir:
-                continue
-            idx["dop"].append(graph.size())
-            idx["dop_k"].append(k)
-            graph.add(gtsam.SingleDifferenceDopplerFactorArm(
-                X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
-                gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-                gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-                rr, lever, ecef_T_nav, gtsam.Point3(*omega[k]),
-                dop_noise(np.hypot(s_t, s_ref)), 0.0, 0.0))
+    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
+        idx["dop"].append(graph.size())
+        idx["dop_k"].append(k)
+        graph.add(gtsam.SingleDifferenceDopplerFactorArm(
+            X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
+            gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
+            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
+            gtsam.Point3(*ant_ecef[k]), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
+            dop_noise(sig), 0.0, 0.0))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
     return graph, init, ecef_T_nav, idx
 
