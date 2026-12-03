@@ -210,8 +210,7 @@ def arc_covariances(graph, values, groups, n_ep, dims):
 def state_stds(graph, values, groups, n_ep, dims, mount_key):
     """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
     H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
-    has_mount = mount_key in col
-    m_cols = [col[mount_key] + i for i in range(3)] if has_mount else []
+    m_cols = [col[mount_key] + i for i in range(3)]
     epoch_cols = {
         k: ([col[X(k)] + i for i in range(6)]
             + [col[V(k)] + i for i in range(3)]
@@ -221,16 +220,14 @@ def state_stds(graph, values, groups, n_ep, dims, mount_key):
     }
     covs = selected_inverse(H, ent, eli, n_ep, epoch_cols)
     stds = np.array([np.sqrt(np.maximum(np.diag(covs[k]), 0.0)) for k in range(n_ep)])
-    out = {
+    return {
         "pose_rot_std_deg": np.rad2deg(stds[:, 0:3]),
         "pose_pos_std": stds[:, 3:6],
         "vel_std": stds[:, 6:9],
         "bias_acc_std": stds[:, 9:12],
         "bias_gyro_std": stds[:, 12:15],
+        "mount_std_deg": np.rad2deg(stds[:, 15:18]),
     }
-    if has_mount:
-        out["mount_std_deg"] = np.rad2deg(stds[:, 15:18])
-    return out
 
 
 def dd_problems(groups, values, cov):
