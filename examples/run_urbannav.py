@@ -60,6 +60,7 @@ def _prepare_tokyo(name: str, data_root: Path, work: Path):
         g.write(f.read())
 
     lever = "0.378,0.579,-0.061" if name == "Odaiba" else "0.710,-0.104,-0.073"
+    # Tamagawa TAG264 (50 Hz) shares the tactical MEMS family in utils.py defaults
     return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2", {}
 
 
@@ -110,7 +111,11 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
             imu_rows.append((tow, wk, ay, -ax, az, np.rad2deg(gy), np.rad2deg(-gx), np.rad2deg(gz)))
     imu_csv = work / "imu_flu.csv"
     np.savetxt(imu_csv, imu_rows, delimiter=",", header=_IMU_HDR, comments="")
-    # Xsens MTi-10 datasheet specs combined with vehicle vibration PSD
+    # Xsens MTi-10 datasheet + vehicle vibration PSD (matching utils.py formulas):
+    #   acc_n = hypot(60 ug/sqrt(Hz) = 5.88e-4, vib 2.83e-3) = 2.89e-3 m/s^2/sqrt(Hz)
+    #   gyr_n = hypot(0.03 deg/s/sqrt(Hz) = 5.24e-4, vib 4.01e-3) = 4.04e-3 rad/s/sqrt(Hz)
+    #   acc_w = 15 ug / sqrt(1000 s) = 1.47e-4 / 31.62 = 4.65e-6 m/s^2/sqrt(s)
+    #   gyr_w = 18 deg/hr = 8.73e-5 rad/s (kept un-divided for thermal drift, as in utils.py)
     imu_cfg = {"ACC_NOISE": "2.89e-3", "GYRO_NOISE": "4.04e-3", "ACC_BIAS_RW": "4.65e-6", "GYRO_BIAS_RW": "8.73e-5"}
     return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none", imu_cfg
 
