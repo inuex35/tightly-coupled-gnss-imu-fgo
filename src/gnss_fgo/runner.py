@@ -47,10 +47,8 @@ _log = logging.getLogger(__name__)
 
 def _record_marginal_stds(tc, new_est, key_idx, info):
     """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
-    has_mount = new_est.exists(tc.Mount(key_idx))
-    if has_mount:
-        info['mount_rpy_deg'] = np.rad2deg(
-            new_est.atRot3(tc.Mount(key_idx)).rpy())
+    info['mount_rpy_deg'] = np.rad2deg(
+        new_est.atRot3(tc.Mount(key_idx)).rpy())
     try:
         pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
         info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
@@ -60,10 +58,9 @@ def _record_marginal_stds(tc, new_est, key_idx, info):
         bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
         info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
         info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
-        if has_mount:
-            mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
-            info['mount_std_deg'] = np.rad2deg(
-                np.sqrt(np.maximum(mcov, 0.0)))
+        mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
+        info['mount_std_deg'] = np.rad2deg(
+            np.sqrt(np.maximum(mcov, 0.0)))
     except RuntimeError as ex:
         info['cov_error'] = str(ex)
         _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)

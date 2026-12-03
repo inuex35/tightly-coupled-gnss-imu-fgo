@@ -83,8 +83,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None):
         d = dop[starts[k]:starts[k + 1]]
         if len(d) < 2:
             continue
-        has_snr = d.shape[1] > D_SNR
-        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR] if has_snr else 0.0) for t in d]
+        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR]) for t in d]
         ir = int(np.argmin(sigmas))
         ref, s_ref = d[ir], sigmas[ir]
         for j, (t, s_t) in enumerate(zip(d, sigmas)):
@@ -229,9 +228,7 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
         if len(d) < 2:
             continue
         rr = gtsam.Point3(*ant_ecef[k])
-        has_snr = d.shape[1] > D_SNR
-        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR] if has_snr else 0.0)
-                  for t in d]
+        sigmas = [sd_doppler_sat_sigma(cfg.dop_sigma0, t[D_SNR]) for t in d]
         ir = int(np.argmin(sigmas))
         ref, s_ref = d[ir], sigmas[ir]
         for j, (t, s_t) in enumerate(zip(d, sigmas)):
