@@ -82,6 +82,7 @@ def run_batch(meas, imu, cfg=None, log=print):
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),
                sources=np.array(sources, float).reshape(-1, 2), cp_res=cp_res,
                ratio_pass=np.isin(np.arange(n_ep), list(passed)))
+    out.update(_ar.state_stds(fgraph, fix, groups, n_ep, _graph.TC_DIMS, _graph.MOUNT))
     out["mount_deg"] = np.degrees(fix.atRot3(_graph.MOUNT).rpy())
     out["stats"] = dict(st, fix_rate=float(fix_ok.mean()), seconds=time.perf_counter() - t_all)
     log(f"FIX {100 * fix_ok.mean():.1f}% (rejected by residual {100 * fix_rej.mean():.1f}%), "

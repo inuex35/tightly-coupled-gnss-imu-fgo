@@ -7,7 +7,7 @@ import gtsam
 import numpy as np
 import scipy.sparse as sp
 from cssrlib.core.mlambda import mlambda
-from gtsam.symbol_shorthand import N
+from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
 from .ar import ffrt_ratio_threshold
@@ -189,8 +189,7 @@ def group_epochs(rows):
     return out
 
 
-def arc_covariances(graph, values, groups, n_ep, dims):
-    """{k: joint covariance of groups[k] arcs} via selected inversion."""
+def _tc_chain_setup(graph, values, groups, n_ep, dims):
     H, col = information_matrix(graph, values, dims)
     first, last = {}, {}
     for k, (_, arcs) in groups.items():
@@ -198,8 +197,40 @@ def arc_covariances(graph, values, groups, n_ep, dims):
             first.setdefault(int(a), k)
             last[int(a)] = k
     ent, eli = chain_columns(col, dims, n_ep, first, last)
+    return H, col, ent, eli
+
+
+def arc_covariances(graph, values, groups, n_ep, dims):
+    """{k: joint covariance of groups[k] arcs} via selected inversion."""
+    H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
     epoch_cols = {k: [col[N(int(a))] for a in arcs] for k, (_, arcs) in groups.items()}
     return selected_inverse(H, ent, eli, n_ep, epoch_cols)
+
+
+def state_stds(graph, values, groups, n_ep, dims, mount_key):
+    """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
+    H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
+    has_mount = mount_key in col
+    m_cols = [col[mount_key] + i for i in range(3)] if has_mount else []
+    epoch_cols = {
+        k: ([col[X(k)] + i for i in range(6)]
+            + [col[V(k)] + i for i in range(3)]
+            + [col[B(k)] + i for i in range(6)]
+            + m_cols)
+        for k in range(n_ep)
+    }
+    covs = selected_inverse(H, ent, eli, n_ep, epoch_cols)
+    stds = np.array([np.sqrt(np.maximum(np.diag(covs[k]), 0.0)) for k in range(n_ep)])
+    out = {
+        "pose_rot_std_deg": np.rad2deg(stds[:, 0:3]),
+        "pose_pos_std": stds[:, 3:6],
+        "vel_std": stds[:, 6:9],
+        "bias_acc_std": stds[:, 9:12],
+        "bias_gyro_std": stds[:, 12:15],
+    }
+    if has_mount:
+        out["mount_std_deg"] = np.rad2deg(stds[:, 15:18])
+    return out
 
 
 def dd_problems(groups, values, cov):
