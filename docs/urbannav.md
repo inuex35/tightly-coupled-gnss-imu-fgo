@@ -12,11 +12,11 @@ Note that UrbanNav Tokyo `reference.csv` and HK `gt.txt` are referenced to the v
 
 - **Odaiba (Batch)**: FIX rate 57.4% (3,561 / 6,205); raw antenna-vs-GT FIX median 0.710 m, max 0.86 m.
 
-## Hong Kong (`u-blox F9P splitter`, 1 Hz + SatRef `hksc`) — Raw Antenna vs GT (Sequential)
+## Hong Kong (`u-blox F9P splitter`, 1 Hz + SatRef `hksc`, Xsens MTi-10 Datasheet IMU) — Raw Antenna vs GT (Sequential)
 
 | Sequence | Epochs | FIX Rate | ALL 3D RMS | ALL median | `<3 m` | Notes |
 |---|---:|---:|---:|---:|---:|---|
-| **HK-Medium (TST)** | 786 | 1.7% | 4.108 m | 2.050 m | — | 1 Hz + extended `SKIP(ns=0)` blockage |
-| **HK-Deep (Whampoa)** | 1,535 | 24.4% | 1.160 m | 1.014 m | 100.0% | Includes ~0.6 m GT-to-antenna offset |
+| **HK-Medium (TST)** | 786 | 1.7% | 4.207 m | 2.096 m | 70.5% | 1 Hz + extended `SKIP(ns=0)` blockage |
+| **HK-Deep (Whampoa)** | 1,535 | 24.4% | 1.161 m | 1.013 m | 100.0% | Includes ~0.6 m GT-to-antenna offset |
 | **HK-Harsh (Mongkok)** | 3,350 | 3.8% | 358.9 m | 4.764 m | — | Partial GT (`max|dt|=585 s`) |
 | **HK-Tunnel (CHTunnel)** | 288 | 26.0% | 929.6 m | 78.28 m | — | Includes full underwater tunnel outage |
