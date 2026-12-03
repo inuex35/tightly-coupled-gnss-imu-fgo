@@ -160,8 +160,9 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             if sys_ in SYSTEMS and dd.el[kk] >= nav.elmin:
                 by_sys.setdefault(sys_, []).append(kk)
         used_now = []
+        n_f = min(nav.nf, obs.P.shape[1], obsb.P.shape[1])
         for sys_, ks in by_sys.items():
-            for f in range(nav.nf):
+            for f in range(n_f):
                 if sys_ == uGNSS.GLO:
                     ok = [kk for kk in ks
                           if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f])]

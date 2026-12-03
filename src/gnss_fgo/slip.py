@@ -109,7 +109,7 @@ def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
             current_sats.add((s, f))
             sat_state = tc._sat_states.get(s, f)
             sat_state.outage_count = 0
-            if hasattr(obs, 'lli') and (int(obs.lli[iu[i], f]) & 1) != 0:
+            if hasattr(obs, 'lli') and f < obs.lli.shape[1] and (int(obs.lli[iu[i], f]) & 1) != 0:
                 reset_keys.add((s, f))
         if (nf >= 2 and len(lams) >= 2 and
                 detect_gf_slip(obs, iu[i], s, lams, nf,
