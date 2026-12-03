@@ -43,6 +43,12 @@ class TcConfig:
     # SD Doppler sigma [m/s] (env DOP_SIGMA0); 0.03 = mosaic-X5 open-sky velocity accuracy 3 cm/s RMS
     dop_sigma0: float = 0.03
 
+    # 4. IMU noise PSDs (env ACC_NOISE, GYRO_NOISE, ACC_BIAS_RW, GYRO_BIAS_RW)
+    acc_noise: float = IMU_ACCEL_NOISE
+    gyro_noise: float = IMU_GYRO_NOISE
+    acc_bias_rw: float = IMU_ACCEL_BIAS_SIGMA
+    gyro_bias_rw: float = IMU_GYRO_BIAS_SIGMA
+
     @classmethod
     def from_env(cls):
         """Build a TcConfig with every field overridable via its UPPER_CASE env var."""

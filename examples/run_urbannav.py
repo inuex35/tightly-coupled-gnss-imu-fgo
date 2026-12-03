@@ -60,7 +60,7 @@ def _prepare_tokyo(name: str, data_root: Path, work: Path):
         g.write(f.read())
 
     lever = "0.378,0.579,-0.061" if name == "Odaiba" else "0.710,-0.104,-0.073"
-    return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2"
+    return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2", {}
 
 
 def _prepare_hk(name: str, data_root: Path, work: Path):
@@ -110,7 +110,9 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
             imu_rows.append((tow, wk, ay, -ax, az, np.rad2deg(gy), np.rad2deg(-gx), np.rad2deg(gz)))
     imu_csv = work / "imu_flu.csv"
     np.savetxt(imu_csv, imu_rows, delimiter=",", header=_IMU_HDR, comments="")
-    return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none"
+    # Xsens MTi-10 datasheet specs combined with vehicle vibration PSD
+    imu_cfg = {"ACC_NOISE": "2.89e-3", "GYRO_NOISE": "4.04e-3", "ACC_BIAS_RW": "4.65e-6", "GYRO_BIAS_RW": "8.73e-5"}
+    return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none", imu_cfg
 
 
 def _print_lever_corrected(npz_path: Path, ref_csv: Path, is_batch: bool) -> None:
@@ -151,13 +153,15 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
 
     if seq in ("Odaiba", "Shinjuku"):
-        rov, base, nav, imu, ref, lever, dt_fill = _prepare_tokyo(seq, data_root, work)
+        rov, base, nav, imu, ref, lever, dt_fill, imu_cfg = _prepare_tokyo(seq, data_root, work)
     else:
-        rov, base, nav, imu, ref, lever, dt_fill = _prepare_hk(seq, data_root, work)
+        rov, base, nav, imu, ref, lever, dt_fill, imu_cfg = _prepare_hk(seq, data_root, work)
 
     out_npz = work / f"{mode}.npz"
     os.environ.setdefault("LEVER_ARM", lever)
     os.environ.setdefault("DT_FILL", dt_fill)
+    for k, v in imu_cfg.items():
+        os.environ.setdefault(k, v)
     os.environ["SAVE_NPZ" if mode == "seq" else "OUT_NPZ"] = str(out_npz)
 
     script = "examples/run_imu_gnss_tc.py" if mode == "seq" else "examples/run_batch_tc.py"
