@@ -1,6 +1,7 @@
 """GTSAM factor builders (DDPR, DDCP, SD Doppler, NHC)."""
 
 from dataclasses import dataclass, field
+import math
 
 import gtsam
 import numpy as np
@@ -42,25 +43,30 @@ _SNR_MIN_DBHZ = 20.0
 
 def _snr_var_scale(snr_dbhz):
     """Variance scale 10^((_SNR_REF_DBHZ - snr)/10), clipped at _SNR_MIN_DBHZ."""
-    if snr_dbhz <= 0 or not np.isfinite(snr_dbhz):
+    if snr_dbhz <= 0 or not math.isfinite(snr_dbhz):
         return 1.0
-    delta = max(_SNR_REF_DBHZ - max(float(snr_dbhz), _SNR_MIN_DBHZ), 0.0)
-    return 10.0 ** (delta / 10.0)
+    delta = _SNR_REF_DBHZ - (snr_dbhz if snr_dbhz > _SNR_MIN_DBHZ else _SNR_MIN_DBHZ)
+    return 10.0 ** (delta * 0.1) if delta > 0.0 else 1.0
 
 
 def dd_snr_weight(snrs) -> float:
     """Dimensionless DD SNR noise scale sqrt(sum_i 2 * _snr_var_scale(snr_i))."""
-    return float(np.sqrt(sum(2.0 * _snr_var_scale(s) for s in snrs)))
+    total = 0.0
+    for s in snrs:
+        total += 2.0 * _snr_var_scale(s)
+    return math.sqrt(total)
 
 
 def dd_obs_sigma(tc, is_pseudorange, snrs, dt_s):
     """SNR-weighted DD observation σ [m] matching zenith varerr at _SNR_REF_DBHZ."""
     cfg = tc.cfg
-    fact = cfg.err_eratio_pr if is_pseudorange else 1.0
-    a = fact * cfg.err_a
+    a = (cfg.err_eratio_pr if is_pseudorange else 1.0) * cfg.err_a
+    a2 = 2.0 * a * a
     d = _CLIGHT * _SCLKSTAB * dt_s
-    var_dd = sum(2.0 * (a * a) * _snr_var_scale(s) for s in snrs) + 2.0 * (d * d)
-    return float(np.sqrt(var_dd))
+    var_dd = 2.0 * d * d
+    for s in snrs:
+        var_dd += a2 * _snr_var_scale(s)
+    return math.sqrt(var_dd)
 
 
 def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el):

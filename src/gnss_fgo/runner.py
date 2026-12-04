@@ -255,7 +255,8 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         key_pose=tc.Pose(key_idx),
         visible_sat_freqs=visible_sat_freqs,
         seeded_sat_freqs=seeded_sat_freqs,
-        sat_residuals=sat_res)
+        sat_residuals=sat_res,
+        est=est)
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)

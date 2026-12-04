@@ -37,7 +37,7 @@ class ArProblem:
 
 def build_problem(tc, sat_list, amb_dict, key_pose,
                   el=None, visible_sat_freqs=None, seeded_sat_freqs=None,
-                  sat_residuals=None):
+                  sat_residuals=None, est=None):
     """Assemble ArProblem from live smoother variables, or None if unposed."""
     smoother = tc.isam2
     if smoother is None:
@@ -45,7 +45,8 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
     isam2 = smoother.getISAM2()
     if isam2 is None:
         return None
-    est = smoother.calculateEstimate()
+    if est is None:
+        est = smoother.calculateEstimate()
 
     if key_pose is None or not est.exists(key_pose):
         return None
@@ -74,16 +75,10 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
         jm = isam2.jointMarginalCovariance(kv)
     except (RuntimeError, IndexError):
         return None
-    m = len(keys)
-    cov = np.empty((m, m))
-    cross = np.empty((3, m))
-    for i, a in enumerate(keys):
-        ka = key_of[a]
-        for j, b in enumerate(keys):
-            cov[i, j] = jm.at(ka, key_of[b])[0, 0]
-        cross[:, i] = jm.at(key_pose, ka)[3:6, 0]
+    full = jm.fullMatrix()
+    cov = np.array(full[6:, 6:], dtype=float)
     # GTSAM Pose3 tangent translation is body-local; rotate to ENU to match R_enu2ecef.
-    cross = est.atPose3(key_pose).rotation().matrix() @ cross
+    cross = est.atPose3(key_pose).rotation().matrix() @ full[3:6, 6:]
 
     if not (np.all(np.isfinite(cov)) and np.all(np.isfinite(cross))):
         return None
@@ -351,12 +346,13 @@ class AmbiguityResolver:
 
 # ── Sequential AR entry point ─────────────────────────────────────────
 
-def _hold_fixed_dd(tc, amb_dict, res):
+def _hold_fixed_dd(tc, amb_dict, res, est=None):
     """Feed full-AR DD integer constraints back into the smoother (1 factor/pair)."""
     if res.dd_fixed is None:
         return
     key_of = dict(sorted_amb_items(amb_dict))
-    est = tc.isam2.calculateEstimate()
+    if est is None:
+        est = tc.isam2.calculateEstimate()
     held = tc.__dict__.setdefault("_held_dd", {})
     factors = tc.isam2.getFactors()
     hold_graph = gtsam.NonlinearFactorGraph()
@@ -392,13 +388,13 @@ def _hold_fixed_dd(tc, amb_dict, res):
 
 def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
              visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False,
-             sat_residuals=None):
+             sat_residuals=None, est=None):
     """Run LAMBDA over the smoother's joint marginals. Returns (n_fixed, fixed_pos)."""
     problem = build_problem(
         tc, sat_list, amb_dict, key_pose,
         el=el, visible_sat_freqs=visible_sat_freqs,
         seeded_sat_freqs=seeded_sat_freqs,
-        sat_residuals=sat_residuals)
+        sat_residuals=sat_residuals, est=est)
     if problem is None:
         return 0, None
     resolver = AmbiguityResolver(
@@ -413,13 +409,13 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
         return 0, None
     fixed_pos = fixed_state(tc, problem, res)
     if tc.nav.armode >= 2 and res.dropped == 0:
-        _hold_fixed_dd(tc, amb_dict, res)
+        _hold_fixed_dd(tc, amb_dict, res, est=est)
     return res.nb, fixed_pos
 
 
 def run_ar(tc, sat, el, amb_dict, key_pose=None,
            visible_sat_freqs=None, seeded_sat_freqs=None,
-           sat_residuals=None):
+           sat_residuals=None, est=None):
     """Run LAMBDA AR (full fix, then partial-AR fallback). Returns (n_fixed, fixed_pos)."""
     if tc.nav.armode == 0:
         return 0, None
@@ -430,7 +426,7 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None,
             tc, sat_list, amb_dict, key_pose, el=el,
             visible_sat_freqs=visible_sat_freqs,
             seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
-            sat_residuals=sat_residuals)
+            sat_residuals=sat_residuals, est=est)
     except Exception:
         return 0, None
 
