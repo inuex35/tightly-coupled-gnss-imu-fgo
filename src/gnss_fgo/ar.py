@@ -13,7 +13,7 @@ from cssrlib.core.mlambda import (
 )
 from cssrlib.gnss import sat2prn, uGNSS
 
-from .utils import huber_noise, sorted_amb_items
+from .utils import sorted_amb_items
 
 
 _FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
