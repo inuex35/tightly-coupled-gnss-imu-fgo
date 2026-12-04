@@ -261,8 +261,8 @@ def pair_residuals(rows, cp_res):
     return pair_res, pair_sats
 
 
-def _pick_drop_index(keep, Q, res=None, sats=None):
-    """Index within ``keep`` to drop next: worst-residual satellite, else max diag(Q)."""
+def _next_drop(keep, Q, res=None, sats=None, min_pairs=4):
+    """Index(es) within ``keep`` to drop next: worst-residual satellite, else max diag(Q)."""
     q_diag = np.diag(Q[np.ix_(keep, keep)])
     if res is None:
         return int(np.argmax(q_diag))
@@ -270,13 +270,13 @@ def _pick_drop_index(keep, Q, res=None, sats=None):
     if sats is None:
         return int(np.lexsort((q_diag, r_keep))[-1])
     s_keep = sats[keep]
-    worst_sat = max(
-        np.unique(s_keep),
-        key=lambda s: (float(np.max(r_keep[s_keep == s])),
-                       float(np.max(q_diag[s_keep == s]))),
-    )
-    sat_mask = np.flatnonzero(s_keep == worst_sat)
-    return sat_mask
+    worst = max(np.unique(s_keep),
+                key=lambda s: (float(np.max(r_keep[s_keep == s])),
+                               float(np.max(q_diag[s_keep == s]))))
+    mask = np.flatnonzero(s_keep == worst)
+    if len(keep) - len(mask) >= min_pairs:
+        return mask
+    return int(mask[np.lexsort((q_diag[mask], r_keep[mask]))[-1]])
 
 
 def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None):
@@ -290,16 +290,7 @@ def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None):
                 return keep, best, ratio
         if len(keep) == min_pairs:
             break
-        drop = _pick_drop_index(keep, Q, res=res, sats=sats)
-        if isinstance(drop, np.ndarray):
-            if len(keep) - len(drop) >= min_pairs:
-                keep = np.delete(keep, drop)
-            else:
-                q_diag = np.diag(Q[np.ix_(keep, keep)])
-                best_in_sat = int(drop[np.lexsort((q_diag[drop], res[keep][drop]))[-1]])
-                keep = np.delete(keep, best_in_sat)
-        else:
-            keep = np.delete(keep, drop)
+        keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
     return None, None, 0.0
 
 
@@ -330,17 +321,13 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
         if ratio[i] >= thresh:
             cand.append((float(ratio[i]), p[0], p[1], best[i]))
         elif nb > min_pairs:
-            res_vec = None
-            sat_vec = None
-            if pair_res is not None:
-                k_ep, pairs = p[0], p[1]
-                res_vec = np.array(
-                    [pair_res.get((k_ep, int(r), int(t)), 0.0) for r, t in pairs],
-                    dtype=float)
-                if pair_sats is not None:
-                    sat_vec = np.array(
-                        [pair_sats.get((k_ep, int(r), int(t)), -1) for r, t in pairs],
-                        dtype=int)
+            k_ep, pairs = p[0], p[1]
+            res_vec = (np.array([pair_res.get((k_ep, int(r), int(t)), 0.0)
+                                 for r, t in pairs], dtype=float)
+                       if pair_res is not None else None)
+            sat_vec = (np.array([pair_sats.get((k_ep, int(r), int(t)), -1)
+                                 for r, t in pairs], dtype=int)
+                       if pair_res is not None and pair_sats is not None else None)
             retry.append((i, p[2], p[3], res_vec, sat_vec))
 
     if retry:

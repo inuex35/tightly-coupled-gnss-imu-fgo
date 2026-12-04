@@ -43,12 +43,9 @@ def test_full_fix_reports_dropped_zero():
 
 def test_partial_drops_highest_residual_satellite_first():
     keys, vals, cov, el, truth = _problem(n_clean=6, n_noisy=2, seed=5)
-    # Give both noisy satellites identical covariance, but make sat 8 have a large residual
-    # and corrupt its float ambiguity so full AR fails and only dropping sat 8 recovers fix.
-    cov[7, 7] = 1e-4
-    cov[8, 8] = 1e-4
+    cov[7, 7] = cov[8, 8] = 1e-4
     vals[keys[7]] = truth[7] + 0.49  # sat 8: half-cycle bias -> fails full AR
-    vals[keys[8]] = truth[8]         # sat 9: clean ambiguity, lower residual
+    vals[keys[8]] = truth[8]         # sat 9: clean, lower residual
     residuals = {s + 1: 0.01 for s in range(9)}
     residuals[8] = 0.50
 
@@ -57,9 +54,12 @@ def test_partial_drops_highest_residual_satellite_first():
     res = r.resolve(vals, cov, keys, el, allow_partial=True, residuals=residuals)
     assert res.nb == 7
     assert res.dropped == 1
-    assert all(tgt[0] != 8 for _, tgt in res.fixed_pairs)
-    assert len(res.fixed_pairs) == 7
-    assert len(res.fixed_dd) == 7
+    for ref, tgt in res.pairs:
+        dd = res.fixed[ref] - res.fixed[tgt]
+        if tgt[0] != 8:
+            assert abs(dd - round(dd)) < 1e-6
+        else:
+            assert abs(dd - round(dd)) > 1e-2
 
 
 def test_partial_ar_does_not_hold(monkeypatch):
@@ -78,53 +78,39 @@ def test_partial_ar_does_not_hold(monkeypatch):
     for k, sym in key_map.items():
         est.insert(sym, float(vals[k]))
 
-    pushed_graphs = []
+    pushed = []
 
     class DummyIsam2:
-        def calculateEstimate(self):
-            return est
-
-        def update(self, graph, *_):
-            pushed_graphs.append(graph)
+        calculateEstimate = lambda self: est
+        update = lambda self, graph, *_: pushed.append(graph)
 
     tc = SimpleNamespace(
         isam2=DummyIsam2(),
         nav=SimpleNamespace(armode=2, elmaskar=0.0, x=np.zeros(3)),
         R_enu2ecef=np.eye(3),
     )
-    prob = ar.ArProblem(
-        keys=keys,
-        values=vals,
-        cov=cov,
-        cross=np.zeros((3, len(keys))),
-        elevations=el,
-        residuals=residuals,
-    )
+    prob = ar.ArProblem(keys=keys, values=vals, cov=cov,
+                        cross=np.zeros((3, len(keys))),
+                        elevations=el, residuals=residuals)
     monkeypatch.setattr(ar, "build_problem", lambda *a, **kw: prob)
-    orig_min_fix = ar.AmbiguityResolver.min_fix
+    orig = ar.AmbiguityResolver.min_fix
     ar.AmbiguityResolver.min_fix = 4
     try:
-        n_fixed, _ = ar._resolve(
-            tc, [s for s, _ in keys], key_map, 0, allow_partial=True)
-        assert n_fixed == 6
-        assert len(pushed_graphs) == 0
+        n_fixed, _ = ar._resolve(tc, [s for s, _ in keys], key_map, 0, allow_partial=True)
+        assert n_fixed == 6 and not pushed
     finally:
-        ar.AmbiguityResolver.min_fix = orig_min_fix
+        ar.AmbiguityResolver.min_fix = orig
 
 
 def test_batch_partial_drops_highest_residual_satellite():
     from gnss_fgo.batch_ar import _solve_partial_one
 
-    rng = np.random.default_rng(11)
-    a = rng.integers(-10, 10, size=6).astype(float)
-    a[4] += 0.49  # sat 50: corrupted
-    a[5] += 0.49  # sat 50: corrupted on 2nd freq
+    a = np.random.default_rng(11).integers(-10, 10, size=6).astype(float)
+    a[4:] += 0.49  # sat 50 corrupted on 2 freqs
     Q = np.eye(6) * 1e-4
-    Q[0, 0] = 0.05  # sat 10 has larger variance, but small residual
+    Q[0, 0] = 0.05  # sat 10 has larger variance, small residual
     res = np.array([0.01, 0.01, 0.01, 0.01, 0.40, 0.35])
     sats = np.array([10, 20, 30, 40, 50, 50])
 
-    keep, best, ratio = _solve_partial_one(a, Q, min_pairs=4, res=res, sats=sats)
-    assert keep is not None
-    assert list(keep) == [0, 1, 2, 3]
-    assert ratio > 3.0
+    keep, _, ratio = _solve_partial_one(a, Q, min_pairs=4, res=res, sats=sats)
+    assert list(keep) == [0, 1, 2, 3] and ratio > 3.0
