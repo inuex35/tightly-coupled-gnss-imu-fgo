@@ -1,6 +1,6 @@
 """GTSAM factor builders (DDPR, DDCP, SD Doppler, NHC)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import gtsam
 import numpy as np
@@ -128,6 +128,7 @@ class _DdGraphCtx:
     new_amb: dict
     visible_sat_freqs: set
     seeded_sat_freqs: set
+    cp_factors: list = field(default_factory=list)
 
 
 def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
@@ -150,11 +151,13 @@ def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
         seeded_keys=ctx.seeded_sat_freqs)
 
     ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
-    ctx.graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+    factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
         ctx.key_pose, key_n_ref, key_n_j,
         cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
         ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam,
-        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma)))
+        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+    ctx.graph.add(factor)
+    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), factor))
     return 1
 
 
@@ -238,6 +241,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
     for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
+    tc._last_cp_factors = ctx.cp_factors
     return n_dd, ctx.visible_sat_freqs, ctx.seeded_sat_freqs
 
 

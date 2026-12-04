@@ -240,11 +240,22 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     tc.nav.smode = 5
     float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
     tc.nav.x[0:3] = float_antenna_ecef
+    sat_res = {}
+    est = tc.isam2.calculateEstimate() if tc.isam2 is not None else None
+    if est is not None:
+        for _, j_sat, _, factor in getattr(tc, "_last_cp_factors", ()):
+            try:
+                err = abs(float(factor.unwhitenedError(est)[0]))
+            except RuntimeError:
+                continue
+            if np.isfinite(err):
+                sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
     n_fixed, fixed_pos = _tc_ar.run_ar(
         tc, sat, el, tc._sat_states.amb_keys_dict(),
         key_pose=tc.Pose(key_idx),
         visible_sat_freqs=visible_sat_freqs,
-        seeded_sat_freqs=seeded_sat_freqs)
+        seeded_sat_freqs=seeded_sat_freqs,
+        sat_residuals=sat_res)
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)

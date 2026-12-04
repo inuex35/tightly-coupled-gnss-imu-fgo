@@ -32,10 +32,12 @@ class ArProblem:
     cov: np.ndarray
     cross: np.ndarray
     elevations: dict = field(default_factory=dict)
+    residuals: dict = field(default_factory=dict)
 
 
 def build_problem(tc, sat_list, amb_dict, key_pose,
-                  el=None, visible_sat_freqs=None, seeded_sat_freqs=None):
+                  el=None, visible_sat_freqs=None, seeded_sat_freqs=None,
+                  sat_residuals=None):
     """Assemble ArProblem from live smoother variables, or None if unposed."""
     smoother = tc.isam2
     if smoother is None:
@@ -92,7 +94,7 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
     else:
         elev = {int(s): float(tc.nav.el[int(s) - 1]) for s, _ in keys}
     return ArProblem(keys=keys, values=values, cov=cov, cross=cross,
-                     elevations=elev)
+                     elevations=elev, residuals=dict(sat_residuals or {}))
 
 
 def fixed_state(tc, problem, result):
@@ -131,6 +133,8 @@ class ResolverResult:
     pairs: list = field(default_factory=list)
     thres_used: float = 0.0
     dropped: int = 0
+    fixed_pairs: list = field(default_factory=list)
+    fixed_dd: np.ndarray | None = None
 
 
 _FFRT_POLY_COEFFS = (
@@ -200,7 +204,7 @@ class AmbiguityResolver:
         return pairs
 
     def resolve(self, float_values, covariance, keys, elevations,
-                allow_partial=False):
+                allow_partial=False, residuals=None):
         """Fix the ambiguities."""
         keys = list(keys)
         pairs = self.double_difference(keys, elevations)
@@ -229,20 +233,30 @@ class AmbiguityResolver:
         if nfix <= 0:
             return result
         if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = self._partial(y, Q, pairs) if allow_partial else None
+            par = None
+            if allow_partial:
+                if residuals:
+                    par = self._partial_by_residual(y, Q, pairs, residuals)
+                if par is None:
+                    par = self._partial(y, Q, pairs)
             if par is None:
                 return result
-            dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k = par
+            (dd_fixed_vec, fixed_pairs, fixed_dd,
+             nb, sqnorm_best, sqnorm_second, thres, k) = par
             result.s0, result.s1 = sqnorm_best, sqnorm_second
             result.thres_used = thres
             result.dropped = k
             result.nb = nb
             result.dd_fixed = dd_fixed_vec
+            result.fixed_pairs = fixed_pairs
+            result.fixed_dd = fixed_dd
             result.fixed = self._restore_sd(pairs, float_values, dd_fixed_vec)
             return result
 
         result.nb = len(pairs)
         result.dd_fixed = candidates[:, 0]
+        result.fixed_pairs = list(pairs)
+        result.fixed_dd = candidates[:, 0]
         result.fixed = self._restore_sd(pairs, float_values, candidates[:, 0])
         return result
 
@@ -253,6 +267,60 @@ class AmbiguityResolver:
             fixed.setdefault(ref, float_values[ref])
             fixed[tgt] = fixed[ref] - float(bvec[row])
         return fixed
+
+    def _partial_by_residual(self, y, Q, pairs, residuals):
+        """Partial AR by dropping only the single highest-residual satellite."""
+        tgt_sats = sorted({tgt[0] for _, tgt in pairs})
+        if not any(residuals.get(s, 0.0) > 0.0 for s in tgt_sats):
+            return None
+        q_diag = np.diag(Q)
+        sat_order = sorted(
+            tgt_sats,
+            key=lambda s: (
+                float(residuals.get(s, 0.0)),
+                float(max(q_diag[i] for i, (_, tgt) in enumerate(pairs) if tgt[0] == s)),
+            ),
+            reverse=True,
+        )
+        dropped_sats = set()
+        for drop_sat in sat_order:
+            dropped_sats.add(drop_sat)
+            keep_idx = [i for i, (_, tgt) in enumerate(pairs)
+                        if tgt[0] not in dropped_sats]
+            if len(keep_idx) < self.min_fix:
+                return None
+            fixed_pairs = [pairs[i] for i in keep_idx]
+            fixed_sats = {s for ref, tgt in fixed_pairs for s in (ref[0], tgt[0])}
+            if len(fixed_sats) < self.min_sats:
+                return None
+            y_sub = y[keep_idx]
+            Q_sub = Q[np.ix_(keep_idx, keep_idx)]
+            L_sub, d_sub = ldldecom(Q_sub)
+            _, d_sub, _ = reduction(L_sub, d_sub)
+            if sr_boost(d_sub) < self.par_p0:
+                continue
+            candidates, sq, nfix, _ = mlambda(y_sub, Q_sub)
+            if nfix <= 0 or len(sq) < 2:
+                continue
+            sqnorm_best, sqnorm_second = float(sq[0]), float(sq[1])
+            if sqnorm_best <= 1e-12 * max(sqnorm_second, 1.0):
+                sqnorm_best = 0.0
+            nb = len(keep_idx)
+            thres = self.ratio_threshold(nb)
+            if sqnorm_best == 0.0 or sqnorm_second / sqnorm_best >= thres:
+                fixed_dd = candidates[:, 0]
+                dd_fixed_vec = y.copy()
+                dd_fixed_vec[keep_idx] = fixed_dd
+                drop_idx = [i for i in range(len(pairs)) if i not in set(keep_idx)]
+                if drop_idx:
+                    try:
+                        gain = np.linalg.solve(Q_sub.T, Q[np.ix_(drop_idx, keep_idx)].T).T
+                        dd_fixed_vec[drop_idx] = y[drop_idx] - gain @ (y_sub - fixed_dd)
+                    except np.linalg.LinAlgError:
+                        pass
+                return (dd_fixed_vec, fixed_pairs, fixed_dd,
+                        nb, sqnorm_best, sqnorm_second, thres, len(drop_idx))
+        return None
 
     def _partial(self, y, Q, pairs):
         """Partial AR: decorrelate, drop weakest until sr >= par_p0, then conditional-update."""
@@ -271,6 +339,8 @@ class AmbiguityResolver:
         k = 1
         while k < kmax and sr_boost(d[k:]) < self.par_p0:
             k += 1
+        if sr_boost(d[k:]) < self.par_p0:
+            return None
         # 3. Search upward for a subset passing the ratio test, then conditionally update dropped ones
         for _ in range(self.par_trials):
             if k > kmax:
@@ -290,7 +360,10 @@ class AmbiguityResolver:
                 QP = np.linalg.solve(Qz[k:, k:].T, Qz[:k, k:].T).T
                 zc = z[:k] - QP @ (z[k:] - zpar[:, 0])
                 dd_fixed_vec = iZt @ np.concatenate((zc, zpar[:, 0]))
-                return dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k
+                fixed_pairs = [p for p, ok in zip(pairs, int_rows) if ok]
+                fixed_dd = np.round(dd_fixed_vec[int_rows])
+                return (dd_fixed_vec, fixed_pairs, fixed_dd,
+                        nb, sqnorm_best, sqnorm_second, thres, k)
             k += max(1, (kmax - k) // 4)
         return None
 
@@ -299,11 +372,15 @@ class AmbiguityResolver:
 
 def _hold_fixed_dd(tc, amb_dict, res):
     """Feed full-AR DD integer constraints back into the smoother."""
+    hold_pairs = res.fixed_pairs or res.pairs
+    hold_vals = res.fixed_dd if res.fixed_dd is not None else res.dd_fixed
+    if hold_vals is None:
+        return
     key_of = dict(sorted_amb_items(amb_dict))
     est = tc.isam2.calculateEstimate()
     hold_graph = gtsam.NonlinearFactorGraph()
     noise = huber_noise(_SIGMA_HOLD_CYC)
-    for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
+    for (ref, tgt), b_val in zip(hold_pairs, hold_vals):
         kr, kt = key_of.get(ref), key_of.get(tgt)
         if kr is not None and kt is not None and est.exists(kr) and est.exists(kt):
             hold_graph.add(gtsam.BetweenFactorDouble(
@@ -314,12 +391,14 @@ def _hold_fixed_dd(tc, amb_dict, res):
 
 
 def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
-             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False):
+             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False,
+             sat_residuals=None):
     """Run LAMBDA over the smoother's joint marginals. Returns (n_fixed, fixed_pos)."""
     problem = build_problem(
         tc, sat_list, amb_dict, key_pose,
         el=el, visible_sat_freqs=visible_sat_freqs,
-        seeded_sat_freqs=seeded_sat_freqs)
+        seeded_sat_freqs=seeded_sat_freqs,
+        sat_residuals=sat_residuals)
     if problem is None:
         return 0, None
     resolver = AmbiguityResolver(
@@ -328,7 +407,8 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
         thresar_min=_FFRT_MIN_RATIO,
         thresar_max=_FFRT_MAX_RATIO)
     res = resolver.resolve(problem.values, problem.cov, problem.keys,
-                           problem.elevations, allow_partial=allow_partial)
+                           problem.elevations, allow_partial=allow_partial,
+                           residuals=problem.residuals)
     if res.nb <= 0:
         return 0, None
     fixed_pos = fixed_state(tc, problem, res)
@@ -338,7 +418,8 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
 
 
 def run_ar(tc, sat, el, amb_dict, key_pose=None,
-           visible_sat_freqs=None, seeded_sat_freqs=None):
+           visible_sat_freqs=None, seeded_sat_freqs=None,
+           sat_residuals=None):
     """Run LAMBDA AR (full fix, then partial-AR fallback). Returns (n_fixed, fixed_pos)."""
     if tc.nav.armode == 0:
         return 0, None
@@ -348,7 +429,8 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None,
         n_fixed, fixed_pos = _resolve(
             tc, sat_list, amb_dict, key_pose, el=el,
             visible_sat_freqs=visible_sat_freqs,
-            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True)
+            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
+            sat_residuals=sat_residuals)
     except Exception:
         return 0, None
 
