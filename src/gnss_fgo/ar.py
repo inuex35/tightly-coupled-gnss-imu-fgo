@@ -18,7 +18,7 @@ from .utils import huber_noise, sorted_amb_items
 
 _FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
 _FFRT_MAX_RATIO = 3.0  # Teunissen FFRT upper clamp (P_f = 0.1%)
-_SIGMA_HOLD_CYC = 0.01  # DD integer-hold factor sigma [cycles] (~2 mm)
+_SIGMA_HOLD_CYC = 1e-3  # DD integer-hold factor sigma [cycles] (~0.2 mm)
 
 
 # ── Sequential AR problem assembly & conditional update ───────────────
@@ -352,21 +352,42 @@ class AmbiguityResolver:
 # ── Sequential AR entry point ─────────────────────────────────────────
 
 def _hold_fixed_dd(tc, amb_dict, res):
-    """Feed full-AR DD integer constraints back into the smoother."""
+    """Feed full-AR DD integer constraints back into the smoother (1 factor/pair)."""
     if res.dd_fixed is None:
         return
     key_of = dict(sorted_amb_items(amb_dict))
     est = tc.isam2.calculateEstimate()
+    held = tc.__dict__.setdefault("_held_dd", {})
+    factors = tc.isam2.getFactors()
     hold_graph = gtsam.NonlinearFactorGraph()
-    noise = huber_noise(_SIGMA_HOLD_CYC)
+    added_meta, to_remove = [], []
+    # Quarter-cycle (0.25 cyc = half of a half-cycle) DCS threshold: keep full
+    # weight while pulling valid floats to the integer, drop weight if a wrong
+    # fix or half-cycle slip conflicts with new GNSS/IMU observations.
+    noise = gtsam.noiseModel.Robust.Create(
+        gtsam.noiseModel.mEstimator.DCS((0.25 / _SIGMA_HOLD_CYC) ** 2),
+        gtsam.noiseModel.Isotropic.Sigma(1, _SIGMA_HOLD_CYC),
+    )
     for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
         kr, kt = key_of.get(ref), key_of.get(tgt)
-        if kr is not None and kt is not None and est.exists(kr) and est.exists(kt):
-            hold_graph.add(gtsam.BetweenFactorDouble(
-                kt, kr, float(round(b_val)), noise))
-    if hold_graph.size() > 0:
+        if kr is None or kt is None or not (est.exists(kr) and est.exists(kt)):
+            continue
+        n_int = int(round(b_val))
+        old = held.get((kr, kt))
+        if old is not None:
+            old_int, old_idx = old
+            if old_int == n_int and old_idx < factors.size() and factors.exists(old_idx):
+                continue
+            if old_idx < factors.size() and factors.exists(old_idx):
+                to_remove.append(old_idx)
+        hold_graph.add(gtsam.BetweenFactorDouble(kt, kr, float(n_int), noise))
+        added_meta.append(((kr, kt), n_int))
+    if hold_graph.size() > 0 or to_remove:
         tc.isam2.update(hold_graph, gtsam.Values(),
-                        gtsam.FixedLagSmootherKeyTimestampMap())
+                        gtsam.FixedLagSmootherKeyTimestampMap(), to_remove)
+        new_idxs = list(tc.isam2.getISAM2Result().getNewFactorsIndices())
+        for (pair_k, n_int), idx in zip(added_meta, new_idxs):
+            held[pair_k] = (n_int, idx)
 
 
 def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
