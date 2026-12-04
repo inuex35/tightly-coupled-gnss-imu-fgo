@@ -39,7 +39,24 @@ def update_smoother(tc, graph, values, key_idx):
         ts[tc.Mount(key_idx - 1)] = t
     for k in values.keys():
         ts[k] = t
-    tc.isam2.update(graph, values, ts)
+    pending = getattr(tc, "_pending_hold", None)
+    to_remove = []
+    added_meta = []
+    if pending is not None:
+        tc._pending_hold = None
+        h_factors, added_meta, pend_remove = pending
+        for f in h_factors:
+            graph.add(f)
+        if pend_remove:
+            factors = tc.isam2.getFactors()
+            to_remove = [i for i in pend_remove
+                         if i < factors.size() and factors.exists(i)]
+    tc.isam2.update(graph, values, ts, to_remove)
+    if added_meta:
+        new_idxs = list(tc.isam2.getISAM2Result().getNewFactorsIndices())
+        held = tc.__dict__.setdefault("_held_dd", {})
+        for (pair_k, n_int), idx in zip(added_meta, new_idxs[-len(added_meta):]):
+            held[pair_k] = (n_int, idx)
 
 
 _log = logging.getLogger(__name__)
@@ -73,7 +90,7 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
         new_est = tc.isam2.calculateEstimate()
     except (RuntimeError, IndexError, ValueError) as ex:
         info['error'] = str(ex)
-        return None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
+        return None, None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
 
     pose_tc = new_est.atPose3(tc.Pose(key_idx))
     tc.tc_bias = new_est.atConstantBias(tc.Bias(key_idx))
@@ -85,7 +102,7 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
     info['pose_enu'] = enu_tc
     info['vel_enu'] = np.asarray(new_est.atVector(tc.Vel(key_idx)), dtype=float)
     _record_marginal_stds(tc, new_est, key_idx, info)
-    return pose_tc, ecef_tc, None
+    return pose_tc, ecef_tc, new_est, None
 
 
 # ── Epoch pipeline ────────────────────────────────────────────────────
@@ -231,7 +248,7 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         info['nhc'] = True
 
     # 4. Fixed-lag smoother update
-    pose_tc, ecef_tc, early = _solve_isam2(
+    pose_tc, ecef_tc, new_est, early = _solve_isam2(
         tc, graph, values, key_idx, R_enu2ecef, info)
     if early is not None:
         return early
@@ -241,11 +258,10 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
     tc.nav.x[0:3] = float_antenna_ecef
     sat_res = {}
-    est = tc.isam2.calculateEstimate() if tc.isam2 is not None else None
-    if est is not None:
+    if new_est is not None:
         for _, j_sat, _, factor in getattr(tc, "_last_cp_factors", ()):
             try:
-                err = abs(float(factor.unwhitenedError(est)[0]))
+                err = abs(float(factor.unwhitenedError(new_est)[0]))
             except RuntimeError:
                 continue
             if np.isfinite(err):
@@ -256,7 +272,7 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         visible_sat_freqs=visible_sat_freqs,
         seeded_sat_freqs=seeded_sat_freqs,
         sat_residuals=sat_res,
-        est=est)
+        est=new_est)
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)

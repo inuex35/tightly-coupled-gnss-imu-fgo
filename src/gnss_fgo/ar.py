@@ -355,8 +355,7 @@ def _hold_fixed_dd(tc, amb_dict, res, est=None):
         est = tc.isam2.calculateEstimate()
     held = tc.__dict__.setdefault("_held_dd", {})
     factors = tc.isam2.getFactors()
-    hold_graph = gtsam.NonlinearFactorGraph()
-    added_meta, to_remove = [], []
+    hold_factors, added_meta, to_remove = [], [], []
     # Quarter-cycle (0.25 cyc = half of a half-cycle) DCS threshold: keep full
     # weight while pulling valid floats to the integer, drop weight if a wrong
     # fix or half-cycle slip conflicts with new GNSS/IMU observations.
@@ -376,14 +375,10 @@ def _hold_fixed_dd(tc, amb_dict, res, est=None):
                 continue
             if old_idx < factors.size() and factors.exists(old_idx):
                 to_remove.append(old_idx)
-        hold_graph.add(gtsam.BetweenFactorDouble(kt, kr, float(n_int), noise))
+        hold_factors.append(gtsam.BetweenFactorDouble(kt, kr, float(n_int), noise))
         added_meta.append(((kr, kt), n_int))
-    if hold_graph.size() > 0 or to_remove:
-        tc.isam2.update(hold_graph, gtsam.Values(),
-                        gtsam.FixedLagSmootherKeyTimestampMap(), to_remove)
-        new_idxs = list(tc.isam2.getISAM2Result().getNewFactorsIndices())
-        for (pair_k, n_int), idx in zip(added_meta, new_idxs):
-            held[pair_k] = (n_int, idx)
+    if hold_factors or to_remove:
+        tc._pending_hold = (hold_factors, added_meta, to_remove)
 
 
 def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
