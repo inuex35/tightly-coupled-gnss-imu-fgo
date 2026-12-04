@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import gtsam
 import numpy as np
 from cssrlib.core.mlambda import (
+    estimILS,
     ldldecom,
     mlambda,
     reduction,
@@ -159,6 +160,7 @@ class AmbiguityResolver:
     min_fix = 12
     min_sats = 5
     par_p0 = 0.995
+    par_trials = 8
 
     def __init__(self, thresar=3.0,
                  el_mask=0.0, thresar_min=0.0, thresar_max=0.0):
@@ -229,7 +231,12 @@ class AmbiguityResolver:
         if nfix <= 0:
             return result
         if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = self._partial(y, Q, pairs, residuals) if allow_partial else None
+            par = None
+            if allow_partial:
+                if residuals:
+                    par = self._partial_by_residual(y, Q, pairs, residuals)
+                if par is None:
+                    par = self._partial(y, Q, pairs)
             if par is None:
                 return result
             (dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k) = par
@@ -254,10 +261,11 @@ class AmbiguityResolver:
             fixed[tgt] = fixed[ref] - float(bvec[row])
         return fixed
 
-    def _partial(self, y, Q, pairs, residuals=None):
-        """Partial AR by dropping highest-residual satellites (tie-break: max diag(Q))."""
-        residuals = residuals or {}
+    def _partial_by_residual(self, y, Q, pairs, residuals):
+        """Partial AR by dropping highest-residual satellites first."""
         tgt_sats = sorted({tgt[0] for _, tgt in pairs})
+        if not any(residuals.get(s, 0.0) > 0.0 for s in tgt_sats):
+            return None
         q_diag = np.diag(Q)
         sat_order = sorted(
             tgt_sats,
@@ -296,6 +304,48 @@ class AmbiguityResolver:
                     except np.linalg.LinAlgError:
                         pass
                 return dd_fixed_vec, nb, s0, s1, thres, len(drop_idx)
+        return None
+
+    def _partial(self, y, Q, pairs):
+        """Partial AR: decorrelate, drop weakest until sr >= par_p0, then conditional-update."""
+        n = len(y)
+        if n <= self.min_fix:
+            return None
+        # 1. Z-transform decorrelation
+        L, d = ldldecom(Q)
+        L, d, Z = reduction(L, d)
+        iZt = np.round(np.linalg.inv(Z.T))
+        z = Z.T @ y
+        Qz = L.T @ np.diag(d) @ L
+
+        # 2. Drop lowest-precision decorrelated components until bootstrapped SR >= par_p0
+        kmax = n - self.min_fix
+        k = 1
+        while k < kmax and sr_boost(d[k:]) < self.par_p0:
+            k += 1
+        if sr_boost(d[k:]) < self.par_p0:
+            return None
+        # 3. Search upward for a subset passing the ratio test, then conditionally update dropped ones
+        for _ in range(self.par_trials):
+            if k > kmax:
+                return None
+            int_rows = np.all(iZt[:, :k] == 0.0, axis=1)
+            fixed_sats = {
+                s for row, (ref, tgt) in enumerate(pairs)
+                if int_rows[row] for s in (ref[0], tgt[0])
+            }
+            if len(fixed_sats) < self.min_sats:
+                return None
+            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
+            sqnorm_best, sqnorm_second = float(sq[0]), float(sq[1])
+            nb = n - k
+            thres = self.ratio_threshold(nb)
+            if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best >= thres:
+                QP = np.linalg.solve(Qz[k:, k:].T, Qz[:k, k:].T).T
+                zc = z[:k] - QP @ (z[k:] - zpar[:, 0])
+                dd_fixed_vec = iZt @ np.concatenate((zc, zpar[:, 0]))
+                return dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k
+            k += max(1, (kmax - k) // 4)
         return None
 
 
