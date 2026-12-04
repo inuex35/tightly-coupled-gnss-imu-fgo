@@ -39,24 +39,7 @@ def update_smoother(tc, graph, values, key_idx):
         ts[tc.Mount(key_idx - 1)] = t
     for k in values.keys():
         ts[k] = t
-    pending = getattr(tc, "_pending_hold", None)
-    to_remove = []
-    added_meta = []
-    if pending is not None:
-        tc._pending_hold = None
-        h_factors, added_meta, pend_remove = pending
-        for f in h_factors:
-            graph.add(f)
-        if pend_remove:
-            factors = tc.isam2.getFactors()
-            to_remove = [i for i in pend_remove
-                         if i < factors.size() and factors.exists(i)]
-    tc.isam2.update(graph, values, ts, to_remove)
-    if added_meta:
-        new_idxs = list(tc.isam2.getISAM2Result().getNewFactorsIndices())
-        held = tc.__dict__.setdefault("_held_dd", {})
-        for (pair_k, n_int), idx in zip(added_meta, new_idxs[-len(added_meta):]):
-            held[pair_k] = (n_int, idx)
+    tc.isam2.update(graph, values, ts)
 
 
 _log = logging.getLogger(__name__)
