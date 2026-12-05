@@ -10,8 +10,8 @@ from gtsam.symbol_shorthand import B, N, V, X
 
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
-    D_SATPOS, D_SATVEL, D_SNR, EPOCH, LAM, PR_BR, PR_BT, PR_RR, PR_RT,
-    SAT_BR, SAT_BT, SAT_RR, SAT_RT, WEIGHT,
+    D_SATPOS, D_SATVEL, D_SNR, DELTA_CH, EPOCH, FREQ, LAM, LAM_TGT, PR_BR,
+    PR_BT, PR_RR, PR_RT, SAT_BR, SAT_BT, SAT_RR, SAT_RT, WEIGHT,
 )
 from .factors import sd_doppler_sat_sigma
 from .utils import cauchy_noise, enu_frame, huber_noise, integrate_imu_segment, make_imu_params
@@ -45,15 +45,30 @@ def add_ambiguities(graph, init, rows, sig_amb):
     seen = set()
     prior = gtsam.noiseModel.Isotropic.Sigma(1, sig_amb)
     for r in rows:
-        lam = r[LAM]
-        for a, cpr, cpb, prr, prb in (
-                (int(r[ARC_REF]), r[CP_RR], r[CP_BR], r[PR_RR], r[PR_BR]),
-                (int(r[ARC_TGT]), r[CP_RT], r[CP_BT], r[PR_RT], r[PR_BT])):
+        lam_r, lam_t = r[LAM], r[LAM_TGT]
+        for a, lam_s, cpr, cpb, prr, prb in (
+                (int(r[ARC_REF]), lam_r, r[CP_RR], r[CP_BR], r[PR_RR], r[PR_BR]),
+                (int(r[ARC_TGT]), lam_t, r[CP_RT], r[CP_BT], r[PR_RT], r[PR_BT])):
             if a not in seen:
                 seen.add(a)
-                sd = ((cpr - cpb) - (prr - prb)) / lam
+                sd = ((cpr - cpb) - (prr - prb)) / lam_s
                 init.insert(N(a), float(sd))
                 graph.add(gtsam.PriorFactorDouble(N(a), float(sd), prior))
+    return seen
+
+
+def add_ifb_vars(graph, init, rows_iter):
+    """Add scalar GLONASS FDMA code IFB slope key per frequency with loose prior."""
+    seen = set()
+    prior = gtsam.noiseModel.Isotropic.Sigma(1, 5.0)
+    for r in rows_iter:
+        if r[DELTA_CH] != 0.0:
+            f = int(r[FREQ])
+            if f not in seen:
+                seen.add(f)
+                k_ifb = gtsam.symbol("i", f)
+                init.insert(k_ifb, 0.0)
+                graph.add(gtsam.PriorFactorDouble(k_ifb, 0.0, prior))
     return seen
 
 
@@ -74,18 +89,33 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None):
         X(0), pos0_pt, gtsam.noiseModel.Isotropic.Sigma(3, 100.0)))
     graph.add(gtsam.PriorFactorVector(
         V(0), np.zeros(3), gtsam.noiseModel.Isotropic.Sigma(3, 50.0)))
+    all_dd = list(chain(rows, pr_rows if pr_rows is not None else ()))
     add_ambiguities(graph, init, rows, cfg.sig_amb)
-    for r in chain(rows, pr_rows if pr_rows is not None else ()):
-        k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
+    add_ifb_vars(graph, init, all_dd)
+    for r in all_dd:
+        k, lam_r, lam_t, w = int(r[EPOCH]), r[LAM], r[LAM_TGT], r[WEIGHT]
+        dch = float(r[DELTA_CH])
         sr, st, sbr, sbt = sat_points(r)
-        graph.add(gtsam.DoubleDifferencePseudorangeFactor(
-            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
-            huber_noise(cfg.sig_pr * w, cfg.huber)))
+        if dch != 0.0:
+            graph.add(gtsam.DoubleDifferencePseudorangeFactor(
+                X(k), gtsam.symbol("i", int(r[FREQ])),
+                r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], dch,
+                sr, st, sbr, sbt, base, huber_noise(cfg.sig_pr * w, cfg.huber)))
+        else:
+            graph.add(gtsam.DoubleDifferencePseudorangeFactor(
+                X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
+                huber_noise(cfg.sig_pr * w, cfg.huber)))
         if r[ARC_REF] >= 0:
-            graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
-                X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
-                r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base, lam,
-                huber_noise(cfg.sig_cp * w, cfg.huber)))
+            if lam_r != lam_t:
+                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
+                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
+                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
+                    lam_r, lam_t, huber_noise(cfg.sig_cp * w, cfg.huber)))
+            else:
+                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
+                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
+                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
+                    lam_r, huber_noise(cfg.sig_cp * w, cfg.huber)))
     for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
         graph.add(gtsam.SingleDifferenceDopplerFactor(
             V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
@@ -199,20 +229,35 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
         np.array([0.05] * 3 + [0.005] * 3))))
 
     idx = {"pr": [], "cp": [], "dop": [], "dop_k": []}
+    all_dd = list(chain(rows, meas.get("pr_rows", ())))
     add_ambiguities(graph, init, rows, cfg.sig_amb)
-    for r in chain(rows, meas.get("pr_rows", ())):
-        k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
+    add_ifb_vars(graph, init, all_dd)
+    for r in all_dd:
+        k, lam_r, lam_t, w = int(r[EPOCH]), r[LAM], r[LAM_TGT], r[WEIGHT]
+        dch = float(r[DELTA_CH])
         sr, st, sbr, sbt = sat_points(r)
         idx["pr"].append(graph.size())
-        graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-            X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
-            lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
+        if dch != 0.0:
+            graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                X(k), gtsam.symbol("i", int(r[FREQ])),
+                r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], dch,
+                sr, st, sbr, sbt, base, lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
+        else:
+            graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
+                lever, ecef_T_nav, gnss_noise(cfg.sig_pr * w)))
         if r[ARC_REF] >= 0:
             idx["cp"].append(graph.size())
-            graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-                X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
-                r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
-                lam, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
+            if lam_r != lam_t:
+                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
+                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
+                    lam_r, lam_t, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
+            else:
+                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
+                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base,
+                    lam_r, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
 
     for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
         idx["dop"].append(graph.size())

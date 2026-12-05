@@ -7,11 +7,29 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
-from .utils import GLO_PR_EFACT, cauchy_noise, get_wavelengths
+from .utils import cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
 
 _SIGMA_AMB0_GAUGE = 30.0  # loose gauge prior [cyc] so initial code multipath cannot pull N
+_SIGMA_IFB_PRIOR = 5.0    # loose prior [m/ch] on GLONASS FDMA code IFB slope
+
+
+def _ifb_key(freq: int) -> int:
+    return gtsam.symbol('i', int(freq))
+
+
+def _ensure_ifb_key(tc, graph, values, existing_estimate, freq: int, seeded_ifb: set):
+    """Insert GLONASS IFB slope key once per frequency with a loose prior."""
+    k_ifb = _ifb_key(freq)
+    if freq in seeded_ifb or values.exists(k_ifb):
+        return k_ifb
+    seeded_ifb.add(freq)
+    if existing_estimate is not None and existing_estimate.exists(k_ifb):
+        return k_ifb
+    values.insert(k_ifb, 0.0)
+    graph.addPriorDouble(k_ifb, 0.0, tc._noise1(_SIGMA_IFB_PRIOR))
+    return k_ifb
 
 
 def init_dd_ambiguity_priors(tc, graph, values, new_amb,
@@ -25,7 +43,8 @@ def init_dd_ambiguity_priors(tc, graph, values, new_amb,
         if existing_estimate is not None and existing_estimate.exists(key_n):
             new_amb[key_id] = key_n
             continue
-        n0_seed = ((cp_rover - cp_base) - (pr_rover - pr_base)) / lam
+        lam_s = lam[sat_id] if isinstance(lam, dict) else lam
+        n0_seed = ((cp_rover - cp_base) - (pr_rover - pr_base)) / lam_s
         values.insert(key_n, n0_seed)
         graph.addPriorDouble(key_n, n0_seed, tc._noise1(_SIGMA_AMB0_GAUGE))
         if seeded_keys is not None:
@@ -144,6 +163,13 @@ def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
     ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
     ctx.visible_sat_freqs.add((int(j_sat), int(f)))
 
+    if isinstance(lam, tuple):
+        lam_ref, lam_j = lam
+        lam_arg = {ref_sat: lam_ref, j_sat: lam_j}
+    else:
+        lam_ref = lam_j = lam
+        lam_arg = lam
+
     key_n_ref = _resolve_arc_amb_key(
         ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, ref_sat, f)
     key_n_j = _resolve_arc_amb_key(
@@ -151,17 +177,24 @@ def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
     pr_ref_r, pr_ref_b, pr_j_r, pr_j_b = pr_obs
     init_dd_ambiguity_priors(
         ctx.tc, ctx.graph, ctx.values, ctx.new_amb,
-        ctx.existing_estimate, f, lam,
+        ctx.existing_estimate, f, lam_arg,
         ((ref_sat, key_n_ref, cp_ref_r, cp_ref_b, pr_ref_r, pr_ref_b),
          (j_sat, key_n_j, cp_j_r, cp_j_b, pr_j_r, pr_j_b)),
         seeded_keys=ctx.seeded_sat_freqs)
 
     ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
-    factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        ctx.key_pose, key_n_ref, key_n_j,
-        cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
-        ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam,
-        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+    if lam_ref != lam_j:
+        factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+            ctx.key_pose, key_n_ref, key_n_j,
+            cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
+            ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt,
+            lam_ref, lam_j, ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+    else:
+        factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+            ctx.key_pose, key_n_ref, key_n_j,
+            cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
+            ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam_ref,
+            ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
     ctx.graph.add(factor)
     ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), factor))
     return 1
@@ -182,6 +215,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         visible_sat_freqs=set(), seeded_sat_freqs=set(),
     )
     n_dd = 0
+    seeded_ifb = set()
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
     for sys_id in sorted(obs_sd.sig.keys(), key=int):
@@ -224,27 +258,41 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
                 sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
-                if sys_id == uGNSS.GLO:
-                    sigma_pr *= GLO_PR_EFACT
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
-                graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-                    key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
-                    tc.ecef_T_nav, cauchy_noise(sigma_pr)))
+                if sys_id == uGNSS.GLO:
+                    glo_ch = tc.nav.glo_ch or {}
+                    delta_ch = float(glo_ch.get(int(ref_sat), 0) - glo_ch.get(int(j_sat), 0))
+                else:
+                    delta_ch = 0.0
+                if delta_ch != 0.0:
+                    k_ifb = _ensure_ifb_key(
+                        tc, graph, values, existing_estimate, f, seeded_ifb)
+                    graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                        key_pose, k_ifb, *pr_obs, delta_ch, *sat_pts, tc.base_pt,
+                        lever, tc.ecef_T_nav, cauchy_noise(sigma_pr)))
+                else:
+                    graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                        key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
+                        tc.ecef_T_nav, cauchy_noise(sigma_pr)))
                 n_dd += 1
-                if (sys_id == uGNSS.GLO or f >= len(lams) or lams[f] <= 0
+                lams_j = (get_wavelengths(obs_sd, j_sat, glo_ch=tc.nav.glo_ch)
+                          if sys_id == uGNSS.GLO else lams)
+                if (f >= len(lams) or f >= len(lams_j)
+                        or lams[f] <= 0 or lams_j[f] <= 0
                         or obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0):
                     continue
-                lam = lams[f]
+                lam_ref, lam_j = lams[f], lams_j[f]
                 cp_obs = (
-                    obs.L[iu[ref_idx], f] * lam,
-                    obsb.L[ir_map[ref_sat], f] * lam,
-                    obs.L[iu[j_idx], f] * lam,
-                    obsb.L[ir_map[j_sat], f] * lam,
+                    obs.L[iu[ref_idx], f] * lam_ref,
+                    obsb.L[ir_map[ref_sat], f] * lam_ref,
+                    obs.L[iu[j_idx], f] * lam_j,
+                    obsb.L[ir_map[j_sat], f] * lam_j,
                 )
                 if 0 in cp_obs:
                     continue
+                lam_arg = (lam_ref, lam_j) if lam_ref != lam_j else lam_ref
                 n_dd += _build_cp_pair(
-                    ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
+                    ctx, ref_sat, j_sat, f, lam_arg, sat_pts, pr_obs, cp_obs, sigma_cp)
     for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
     tc._last_cp_factors = ctx.cp_factors
