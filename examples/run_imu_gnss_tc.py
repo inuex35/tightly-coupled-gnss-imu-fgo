@@ -9,7 +9,7 @@ Usage:
 Environment variables:
   MAX_EP       : max epochs (default: end of rover.obs)
   LEVER_ARM    : lever arm x,y,z in body FLU (default "0.31,0,0.55")
-  SAVE_NPZ     : write per-epoch diagnostics to this path
+  SAVE_NPZ     : write per-epoch diagnostics to this path (default: results/tc_<run>.npz; "" to disable)
   (pipeline knobs: every TcConfig field is an env var — see config.py)
 """
 
@@ -198,6 +198,7 @@ def main():
     print(f"\nAll ({len(results)} ep, {len(fix)} fix ({100.0*len(fix)/len(results):.1f}%), {len(flt)} flt):")
     print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
           f"median: {np.median(err_all):.4f}m, "
+          f"max: {np.max(err_all):.4f}m, "
           f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
     print(f"  E RMS:  {np.sqrt(np.mean(enu_all[:,0]**2)):.4f}m")
     print(f"  N RMS:  {np.sqrt(np.mean(enu_all[:,1]**2)):.4f}m")
@@ -207,6 +208,10 @@ def main():
         print(f"  Fix 3D RMS: {np.sqrt(np.mean(e3f**2)):.4f}m")
 
     savefile = os.environ.get('SAVE_NPZ')
+    if savefile is None:
+        parts = os.path.normpath(os.path.abspath(obsfile)).split(os.sep)
+        tag = '_'.join(parts[-3:-1]) if len(parts) >= 3 else 'run'
+        savefile = os.path.join('results', f'tc_{tag}.npz')
     out = {}
     if savefile:
         n = len(results)
@@ -260,6 +265,9 @@ def main():
             else:
                 continue  # skip non-trivial types
             out[k] = arr
+        save_dir = os.path.dirname(savefile)
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
         np.savez(savefile, **out)
         print(f"\nSaved {len(out)} variables to {savefile}: "
               f"{', '.join(sorted(out.keys()))}")
