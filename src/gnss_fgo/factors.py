@@ -7,7 +7,8 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
-from .utils import GLO_PR_EFACT, cauchy_noise, get_wavelengths
+from . import glonass as _glonass
+from .utils import cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
 
@@ -182,6 +183,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         visible_sat_freqs=set(), seeded_sat_freqs=set(),
     )
     n_dd = 0
+    seeded_ifb = set()
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
     for sys_id in sorted(obs_sd.sig.keys(), key=int):
@@ -224,14 +226,18 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
                 sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
-                if sys_id == uGNSS.GLO:
-                    sigma_pr *= GLO_PR_EFACT
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
+                if sys_id == uGNSS.GLO:
+                    n_dd += _glonass.add_glo_dd_factors(
+                        ctx, tc, obs, obsb, obs_sd, iu, ir_map,
+                        ref_idx, ref_sat, j_idx, j_sat, f, lams,
+                        sat_pts, pr_obs, sigma_pr, sigma_cp, seeded_ifb)
+                    continue
                 graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
                     key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
                     tc.ecef_T_nav, cauchy_noise(sigma_pr)))
                 n_dd += 1
-                if (sys_id == uGNSS.GLO or f >= len(lams) or lams[f] <= 0
+                if (f >= len(lams) or lams[f] <= 0
                         or obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0):
                     continue
                 lam = lams[f]

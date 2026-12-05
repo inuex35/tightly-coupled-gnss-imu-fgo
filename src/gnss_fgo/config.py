@@ -43,6 +43,10 @@ class TcConfig:
     # SD Doppler sigma [m/s] (env DOP_SIGMA0); 0.03 = mosaic-X5 open-sky velocity accuracy 3 cm/s RMS
     dop_sigma0: float = 0.03
 
+    # 4. GLONASS FDMA options (0=off/workaround, 1=on)
+    glo_ifb: int = 0               # CustomFactor linear code IFB estimation (env GLO_IFB)
+    glo_ddcp: int = 0              # meter-unit float DDCP via lam=1.0 (env GLO_DDCP)
+
     @classmethod
     def from_env(cls):
         """Build a TcConfig with every field overridable via its UPPER_CASE env var."""
