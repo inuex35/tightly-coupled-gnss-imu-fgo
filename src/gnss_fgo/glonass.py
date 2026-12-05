@@ -3,7 +3,7 @@
 import gtsam
 import numpy as np
 
-from .utils import GLO_PR_EFACT, cauchy_noise, get_wavelengths
+from .utils import cauchy_noise, get_wavelengths
 
 _SIGMA_IFB_PRIOR = 5.0  # loose prior [m/ch] on GLONASS FDMA code IFB slope
 
@@ -79,7 +79,7 @@ def add_glo_dd_factors(ctx, tc, obs, obsb, obs_sd, iu, ir_map,
     else:
         ctx.graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
             ctx.key_pose, *pr_obs, *sat_pts, tc.base_pt, ctx.lever,
-            tc.ecef_T_nav, cauchy_noise(sigma_pr * GLO_PR_EFACT)))
+            tc.ecef_T_nav, cauchy_noise(sigma_pr)))
     n_added += 1
 
     if not getattr(tc.cfg, 'glo_ddcp', 0):
