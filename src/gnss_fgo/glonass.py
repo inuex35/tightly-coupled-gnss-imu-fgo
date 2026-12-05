@@ -101,8 +101,10 @@ def add_glo_dd_factors(ctx, tc, obs, obsb, obs_sd, iu, ir_map,
         return n_added
 
     # Meter-unit float ambiguity M_s = lam_s * N_s lets single-wavelength
-    # DoubleDifferenceCarrierPhaseFactorArm(lam=1.0) model FDMA exactly.
+    # DoubleDifferenceCarrierPhaseFactorArm(lam=1.0) model FDMA exactly,
+    # with prior/RW sigmas scaled by (lam_ref, lam_j) to match cycle units.
     from .factors import _build_cp_pair
     n_added += _build_cp_pair(
-        ctx, ref_sat, j_sat, f, 1.0, sat_pts, pr_obs, cp_obs, sigma_cp)
+        ctx, ref_sat, j_sat, f, 1.0, sat_pts, pr_obs, cp_obs, sigma_cp,
+        amb_scale=(lam_ref, lam_j))
     return n_added

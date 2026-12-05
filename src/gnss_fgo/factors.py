@@ -17,7 +17,7 @@ _SIGMA_AMB0_GAUGE = 30.0  # loose gauge prior [cyc] so initial code multipath ca
 
 def init_dd_ambiguity_priors(tc, graph, values, new_amb,
                              existing_estimate, freq, lam, pair_sat_info,
-                             seeded_keys=None):
+                             seeded_keys=None, sigma_scale=1.0):
     """Reuse existing smoother arc keys untouched; seed new arcs once clock-free."""
     for sat_id, key_n, cp_rover, cp_base, pr_rover, pr_base in pair_sat_info:
         key_id = (sat_id, freq)
@@ -26,9 +26,10 @@ def init_dd_ambiguity_priors(tc, graph, values, new_amb,
         if existing_estimate is not None and existing_estimate.exists(key_n):
             new_amb[key_id] = key_n
             continue
+        scale = sigma_scale[sat_id] if isinstance(sigma_scale, dict) else sigma_scale
         n0_seed = ((cp_rover - cp_base) - (pr_rover - pr_base)) / lam
         values.insert(key_n, n0_seed)
-        graph.addPriorDouble(key_n, n0_seed, tc._noise1(_SIGMA_AMB0_GAUGE))
+        graph.addPriorDouble(key_n, n0_seed, tc._noise1(_SIGMA_AMB0_GAUGE * scale))
         if seeded_keys is not None:
             seeded_keys.add(key_id)
         new_amb[key_id] = key_n
@@ -94,7 +95,8 @@ def _is_bds_geo(prn_sat: int) -> bool:
     return prn <= 5 or 59 <= prn <= 63
 
 
-def _resolve_arc_amb_key(tc, graph, values, new_amb, existing_estimate, sat_id, freq):
+def _resolve_arc_amb_key(tc, graph, values, new_amb, existing_estimate,
+                         sat_id, freq, rw_scale=1.0):
     """Return the active ambiguity symbol for (sat_id, freq).
 
     Chains a random-walk ``BetweenFactorDouble`` step while the previous arc
@@ -113,7 +115,7 @@ def _resolve_arc_amb_key(tc, graph, values, new_amb, existing_estimate, sat_id, 
         k_new = tc.N(sat_id, freq, st.amb_gen)
         values.insert(k_new, existing_estimate.atDouble(k_old))
         graph.add(gtsam.BetweenFactorDouble(
-            k_old, k_new, 0.0, tc._noise1(float(tc.cfg.amb_rw_sigma))))
+            k_old, k_new, 0.0, tc._noise1(float(tc.cfg.amb_rw_sigma) * rw_scale)))
         new_amb[sf] = k_new
         return k_new
     if st.amb_key is not None:
@@ -139,23 +141,27 @@ class _DdGraphCtx:
 
 
 def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
-                   sat_pts, pr_obs, cp_obs, sigma):
+                   sat_pts, pr_obs, cp_obs, sigma, amb_scale=None):
     """Add ambiguity priors and one DoubleDifferenceCarrierPhaseFactorArm."""
     cp_ref_r, cp_ref_b, cp_j_r, cp_j_b = cp_obs
     ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
     ctx.visible_sat_freqs.add((int(j_sat), int(f)))
 
+    s_ref, s_j = amb_scale if amb_scale is not None else (1.0, 1.0)
     key_n_ref = _resolve_arc_amb_key(
-        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, ref_sat, f)
+        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate,
+        ref_sat, f, rw_scale=s_ref)
     key_n_j = _resolve_arc_amb_key(
-        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, j_sat, f)
+        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate,
+        j_sat, f, rw_scale=s_j)
     pr_ref_r, pr_ref_b, pr_j_r, pr_j_b = pr_obs
     init_dd_ambiguity_priors(
         ctx.tc, ctx.graph, ctx.values, ctx.new_amb,
         ctx.existing_estimate, f, lam,
         ((ref_sat, key_n_ref, cp_ref_r, cp_ref_b, pr_ref_r, pr_ref_b),
          (j_sat, key_n_j, cp_j_r, cp_j_b, pr_j_r, pr_j_b)),
-        seeded_keys=ctx.seeded_sat_freqs)
+        seeded_keys=ctx.seeded_sat_freqs,
+        sigma_scale={ref_sat: s_ref, j_sat: s_j})
 
     ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
     factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
