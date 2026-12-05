@@ -9,7 +9,7 @@ Usage:
 Environment variables:
   MAX_EP       : max epochs (default: end of rover.obs)
   LEVER_ARM    : lever arm x,y,z in body FLU (default "0.31,0,0.55")
-  SAVE_NPZ     : write per-epoch diagnostics to this path
+  SAVE_NPZ     : write per-epoch diagnostics to this path (default: results/tc_<run>.npz; "" to disable)
   (pipeline knobs: every TcConfig field is an env var — see config.py)
 """
 
@@ -46,13 +46,11 @@ def main():
     decb = rn.rnxdec()
     dec.decode_obsh(obsfile)
     decb.decode_obsh(basefile)
-    # GLONASS is excluded: FDMA inter-channel biases do not cancel in the
-    # double difference, so the DD-only core cannot use it (its biased
-    # pseudoranges would poison the float solution).
+    # GLONASS uses DDPR + SD Doppler (+ same-channel DDCP when FDMA channels match).
     sigs, sigsb = auto_detect_signals(
         dec.sig_map, decb.sig_map, max_freq=nav_nf,
         required=(uTYP.C, uTYP.L, uTYP.S),
-        systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS],
+        systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS, gn.uGNSS.GLO],
         strict_freq=False,
     )
     # Add rover Doppler on the same picked bands (base has no Doppler,
@@ -75,6 +73,7 @@ def main():
     decb.setSignals(sigsb)
     nav = gn.Nav(nf=nav_nf)
     dec.decode_nav(navfile, nav)
+    nav.glo_ch.update(dec.glo_ch)
 
     base_ecef = np.array(list(decb.pos))
     if np.linalg.norm(base_ecef) == 0:
@@ -199,6 +198,7 @@ def main():
     print(f"\nAll ({len(results)} ep, {len(fix)} fix ({100.0*len(fix)/len(results):.1f}%), {len(flt)} flt):")
     print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
           f"median: {np.median(err_all):.4f}m, "
+          f"max: {np.max(err_all):.4f}m, "
           f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
     print(f"  E RMS:  {np.sqrt(np.mean(enu_all[:,0]**2)):.4f}m")
     print(f"  N RMS:  {np.sqrt(np.mean(enu_all[:,1]**2)):.4f}m")
@@ -208,6 +208,10 @@ def main():
         print(f"  Fix 3D RMS: {np.sqrt(np.mean(e3f**2)):.4f}m")
 
     savefile = os.environ.get('SAVE_NPZ')
+    if savefile is None:
+        parts = os.path.normpath(os.path.abspath(obsfile)).split(os.sep)
+        tag = '_'.join(parts[-3:-1]) if len(parts) >= 3 else 'run'
+        savefile = os.path.join('results', f'tc_{tag}.npz')
     out = {}
     if savefile:
         n = len(results)
@@ -261,6 +265,9 @@ def main():
             else:
                 continue  # skip non-trivial types
             out[k] = arr
+        save_dir = os.path.dirname(savefile)
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
         np.savez(savefile, **out)
         print(f"\nSaved {len(out)} variables to {savefile}: "
               f"{', '.join(sorted(out.keys()))}")

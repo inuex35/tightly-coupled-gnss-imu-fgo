@@ -40,6 +40,9 @@ class TcConfig:
     armode: int = 2                # AR mode (0=off, 1=continuous, 2=fix-and-hold)
     fls_lag: float = 1.0           # FixedLagSmoother window [s]
 
+    # SD Doppler sigma [m/s] (env DOP_SIGMA0); 0.03 = mosaic-X5 open-sky velocity accuracy 3 cm/s RMS
+    dop_sigma0: float = 0.03
+
     @classmethod
     def from_env(cls):
         """Build a TcConfig with every field overridable via its UPPER_CASE env var."""
@@ -86,7 +89,7 @@ class BatchConfig:
     cauchy: float = _env_field("BATCH_CAUCHY", CAUCHY_K)
     sig_amb: float = 30.0          # [cyc] SD ambiguity gauge prior
     sig_rw: float = 5.0            # [m] GNSS-only position random walk per 0.2 s
-    dop_sigma0: float = _env_field("DOP_SIGMA0", float(np.sqrt(2.0) * _TC_DEFAULTS.err_a / 0.02))  # [m/s]
+    dop_sigma0: float = _env_field("DOP_SIGMA0", _TC_DEFAULTS.dop_sigma0)  # [m/s], shared with TcConfig
     huber_dop: float = 1.0
 
     # --- IMU (datasheet + vehicle vibration PSD from utils)

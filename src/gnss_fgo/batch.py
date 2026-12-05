@@ -36,7 +36,8 @@ def run_batch(meas, imu, cfg=None, log=print):
 
     # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial trajectory.
     t0 = time.perf_counter()
-    g_graph, g_init = _graph.build_gnss_graph(rows, meas["dop"], tow, rb, pos0, cfg)
+    g_graph, g_init = _graph.build_gnss_graph(
+        rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"))
     g_flt, _, _ = solve(g_graph, g_init)
     groups = _ar.group_epochs(rows)
     cov = _ar.arc_covariances(g_graph, g_flt, groups, n_ep, _graph.GNSS_DIMS)
@@ -65,7 +66,11 @@ def run_batch(meas, imu, cfg=None, log=print):
     t0 = time.perf_counter()
     groups = _ar.group_epochs(rows)
     cov = _ar.arc_covariances(graph, flt, groups, n_ep, _graph.TC_DIMS)
-    acc, sources, passed, st = _ar.resolve(groups, flt, cov, cfg.ratio, cfg.lambda_workers)
+    _, flt_cp_res, _ = _graph.residuals(graph, flt, idx)
+    pair_res, pair_sats = _ar.pair_residuals(rows, flt_cp_res)
+    acc, sources, passed, st = _ar.resolve(
+        groups, flt, cov, cfg.ratio, cfg.lambda_workers,
+        pair_res=pair_res, pair_sats=pair_sats)
     ratio_label = f"ratio >= {cfg.ratio}" if cfg.ratio is not None else "FFRT"
     log(f"AR: {st['ratio_pass']}/{n_ep} epochs pass {ratio_label}, "
         f"{len(acc)} integer relations, {st['conflict']} conflicts "
@@ -81,6 +86,7 @@ def run_batch(meas, imu, cfg=None, log=print):
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),
                sources=np.array(sources, float).reshape(-1, 2), cp_res=cp_res,
                ratio_pass=np.isin(np.arange(n_ep), list(passed)))
+    out.update(_ar.state_stds(fgraph, fix, groups, n_ep, _graph.TC_DIMS, _graph.MOUNT))
     out["mount_deg"] = np.degrees(fix.atRot3(_graph.MOUNT).rpy())
     out["stats"] = dict(st, fix_rate=float(fix_ok.mean()), seconds=time.perf_counter() - t_all)
     log(f"FIX {100 * fix_ok.mean():.1f}% (rejected by residual {100 * fix_rej.mean():.1f}%), "

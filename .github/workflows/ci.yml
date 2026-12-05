@@ -16,8 +16,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev
-          pip install pytest setuptools -r requirements.txt
-          pip install --no-build-isolation --no-deps -e .
+          pip install pytest setuptools gtsam-develop
+          pip install --no-build-isolation -e .
       - name: Lint (pyflakes)
         run: |
           pip install pyflakes

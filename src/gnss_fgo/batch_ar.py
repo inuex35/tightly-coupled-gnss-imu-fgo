@@ -7,7 +7,7 @@ import gtsam
 import numpy as np
 import scipy.sparse as sp
 from cssrlib.core.mlambda import mlambda
-from gtsam.symbol_shorthand import N
+from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
 from .ar import ffrt_ratio_threshold
@@ -189,8 +189,7 @@ def group_epochs(rows):
     return out
 
 
-def arc_covariances(graph, values, groups, n_ep, dims):
-    """{k: joint covariance of groups[k] arcs} via selected inversion."""
+def _tc_chain_setup(graph, values, groups, n_ep, dims):
     H, col = information_matrix(graph, values, dims)
     first, last = {}, {}
     for k, (_, arcs) in groups.items():
@@ -198,8 +197,37 @@ def arc_covariances(graph, values, groups, n_ep, dims):
             first.setdefault(int(a), k)
             last[int(a)] = k
     ent, eli = chain_columns(col, dims, n_ep, first, last)
+    return H, col, ent, eli
+
+
+def arc_covariances(graph, values, groups, n_ep, dims):
+    """{k: joint covariance of groups[k] arcs} via selected inversion."""
+    H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
     epoch_cols = {k: [col[N(int(a))] for a in arcs] for k, (_, arcs) in groups.items()}
     return selected_inverse(H, ent, eli, n_ep, epoch_cols)
+
+
+def state_stds(graph, values, groups, n_ep, dims, mount_key):
+    """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
+    H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
+    m_cols = [col[mount_key] + i for i in range(3)]
+    epoch_cols = {
+        k: ([col[X(k)] + i for i in range(6)]
+            + [col[V(k)] + i for i in range(3)]
+            + [col[B(k)] + i for i in range(6)]
+            + m_cols)
+        for k in range(n_ep)
+    }
+    covs = selected_inverse(H, ent, eli, n_ep, epoch_cols)
+    stds = np.array([np.sqrt(np.maximum(np.diag(covs[k]), 0.0)) for k in range(n_ep)])
+    return {
+        "pose_rot_std_deg": np.rad2deg(stds[:, 0:3]),
+        "pose_pos_std": stds[:, 3:6],
+        "vel_std": stds[:, 6:9],
+        "bias_acc_std": stds[:, 9:12],
+        "bias_gyro_std": stds[:, 12:15],
+        "mount_std_deg": np.rad2deg(stds[:, 15:18]),
+    }
 
 
 def dd_problems(groups, values, cov):
@@ -220,7 +248,38 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def _solve_partial_one(a, Q, min_pairs=4):
+def pair_residuals(rows, cp_res):
+    """Map ``(epoch, arc_ref, arc_tgt)`` to max |cp_res| and target satellite id."""
+    pair_res, pair_sats = {}, {}
+    for i in range(len(rows)):
+        r = rows[i]
+        key = (int(r[EPOCH]), int(r[ARC_REF]), int(r[ARC_TGT]))
+        val = abs(float(cp_res[i])) if np.isfinite(cp_res[i]) else np.inf
+        if key not in pair_res or val > pair_res[key]:
+            pair_res[key] = val
+        pair_sats[key] = int(r[SATNO_TGT])
+    return pair_res, pair_sats
+
+
+def _next_drop(keep, Q, res=None, sats=None, min_pairs=4):
+    """Index(es) within ``keep`` to drop next: worst-residual satellite, else max diag(Q)."""
+    q_diag = np.diag(Q[np.ix_(keep, keep)])
+    if res is None:
+        return int(np.argmax(q_diag))
+    r_keep = res[keep]
+    if sats is None:
+        return int(np.lexsort((q_diag, r_keep))[-1])
+    s_keep = sats[keep]
+    worst = max(np.unique(s_keep),
+                key=lambda s: (float(np.max(r_keep[s_keep == s])),
+                               float(np.max(q_diag[s_keep == s]))))
+    mask = np.flatnonzero(s_keep == worst)
+    if len(keep) - len(mask) >= min_pairs:
+        return mask
+    return int(mask[np.lexsort((q_diag[mask], r_keep[mask]))[-1]])
+
+
+def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None):
     """Full LAMBDA, falling back to Partial AR with dimension-adaptive FFRT."""
     keep = np.arange(len(a))
     while len(keep) >= min_pairs:
@@ -231,17 +290,22 @@ def _solve_partial_one(a, Q, min_pairs=4):
                 return keep, best, ratio
         if len(keep) == min_pairs:
             break
-        drop = int(np.argmax(np.diag(Q[np.ix_(keep, keep)])))
-        keep = np.delete(keep, drop)
+        keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
     return None, None, 0.0
 
 
 def _solve_partial_chunk(chunk):
-    return [_solve_partial_one(a, Q, min_pairs) for a, Q, min_pairs in chunk]
+    return [_solve_partial_one(*item) for item in chunk]
 
 
-def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
-    """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
+def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
+            pair_res=None, pair_sats=None):
+    """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats).
+
+    Optional ``pair_res`` / ``pair_sats`` map ``(epoch, arc_ref, arc_tgt)`` to
+    residual magnitude and target satellite id so Partial AR drops the
+    highest-residual satellites first.
+    """
     probs = dd_problems(groups, values, cov)
     stats = {"problems": len(probs), "new": 0, "same": 0, "conflict": 0}
     if not probs:
@@ -257,10 +321,17 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
         if ratio[i] >= thresh:
             cand.append((float(ratio[i]), p[0], p[1], best[i]))
         elif nb > min_pairs:
-            retry.append((i, p[2], p[3]))
+            k_ep, pairs = p[0], p[1]
+            res_vec = (np.array([pair_res.get((k_ep, int(r), int(t)), 0.0)
+                                 for r, t in pairs], dtype=float)
+                       if pair_res is not None else None)
+            sat_vec = (np.array([pair_sats.get((k_ep, int(r), int(t)), -1)
+                                 for r, t in pairs], dtype=int)
+                       if pair_res is not None and pair_sats is not None else None)
+            retry.append((i, p[2], p[3], res_vec, sat_vec))
 
     if retry:
-        tasks = [(a, Q, min_pairs) for _, a, Q in retry]
+        tasks = [(a, Q, min_pairs, r_v, s_v) for _, a, Q, r_v, s_v in retry]
         w = workers or os.cpu_count() or 1
         if w <= 1 or len(tasks) < _MIN_PARALLEL:
             par_out = _solve_partial_chunk(tasks)
@@ -269,7 +340,7 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
             chunks = [tasks[j:j + size] for j in range(0, len(tasks), size)]
             with ProcessPoolExecutor(max_workers=w) as ex:
                 par_out = [r for part in ex.map(_solve_partial_chunk, chunks) for r in part]
-        for (i, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
+        for (i, _, _, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
             if keep is not None:
                 p = probs[i]
                 cand.append((p_rat, p[0], p[1][keep], p_best))

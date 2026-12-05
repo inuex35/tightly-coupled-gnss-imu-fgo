@@ -12,7 +12,7 @@ from cssrlib.rtk import rtkpos
 from .config import _TC_DEFAULTS
 from .factors import _is_bds_geo, dd_snr_weight
 from .slip import detect_dop_slip, detect_gf_slip
-from .utils import auto_detect_signals
+from .utils import GLO_PR_EFACT, auto_detect_signals, get_wavelengths
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
@@ -30,7 +30,7 @@ D_SATPOS, D_SATVEL = slice(5, 8), slice(8, 11)
 D_SNR = 11
 N_DOP_COLS = 12
 
-SYSTEMS = (uGNSS.GPS, uGNSS.GAL, uGNSS.QZS, uGNSS.BDS)
+SYSTEMS = (uGNSS.GPS, uGNSS.GAL, uGNSS.QZS, uGNSS.BDS, uGNSS.GLO)
 
 
 def _up(pos_ecef):
@@ -39,7 +39,7 @@ def _up(pos_ecef):
                      np.cos(llh[0]) * np.sin(llh[1]), np.sin(llh[0])])
 
 
-def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin):
+def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
     for i, s in enumerate(obs.sat):
         s = int(s)
         sys_ = sat2prn(s)[0]
@@ -50,9 +50,12 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin):
         if el < elmin:
             continue
         has_s = hasattr(obs, "S")
+        ch = (glo_ch or {}).get(s, 0) if sys_ == uGNSS.GLO else 0
         for f in range(obs.D.shape[1]):
             if obs.D[i, f] != 0.0:
-                lam = obs.sig[sys_][uTYP.L][f].wavelength()
+                lam = obs.sig[sys_][uTYP.L][f].wavelength(ch)
+                if lam <= 0.0:
+                    continue
                 snr = float(obs.S[i, f]) if has_s else 0.0
                 out.append((k, s, obs.D[i, f], lam, el, *rs[i, :3], *vs[i, :3], snr))
                 break
@@ -68,6 +71,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     dec.decode_nav(nav_file, nav)
     dec.decode_obsh(rover_obs)
     decb.decode_obsh(base_obs)
+    nav.glo_ch.update(dec.glo_ch)
     if sigs_rover is not None and sigs_base is not None:
         dec.setSignals([rSigRnx(s) for s in sigs_rover])
         decb.setSignals([rSigRnx(s) for s in sigs_base])
@@ -96,16 +100,17 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     rb = np.asarray(base_ecef if base_ecef is not None else decb.pos, float)
     nav.rb = list(rb)
     nav.elmin = np.deg2rad(elmin_deg)
+    nav.sat_band_plan = True
     rtk = rtkpos(nav, dec.pos)
     pos0 = np.array(dec.pos, float)
     nav.x[0:3] = pos0
     up = _up(pos0)
 
-    rows, dop, tow = [], [], []
+    rows, pr_rows, dop, tow = [], [], [], []
     arc_of, last_used, last_gf, last_dop = {}, {}, {}, {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
-    for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff)):
+    for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)):
         if max_epochs and ne >= max_epochs:
             break
         k = len(tow)
@@ -119,7 +124,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             rs, vs, _, _, _ = satposs(obs, nav)
         else:
             continue
-        _doppler_rows(dop, k, obs, rs, vs, pos0, up, nav.elmin)
+        _doppler_rows(dop, k, obs, rs, vs, pos0, up, nav.elmin, glo_ch=nav.glo_ch)
         if dd is None:
             continue
         tb = gn.time2gpst(obsb.t)[1]
@@ -133,7 +138,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             sys_ = sat2prn(s)[0]
             if sys_ not in SYSTEMS:
                 continue
-            lams_s = [sig.wavelength() for sig in obs.sig[sys_][uTYP.L]]
+            lams_s = get_wavelengths(obs, s, glo_ch=nav.glo_ch)
             if detect_gf_slip(obs, iu, s, lams_s, nav.nf, last_gf, gf_jump, epoch_idx=k):
                 slip_gf.add(s)
             for f in detect_dop_slip(obs, iu, s, nav.nf, tow_k, last_dop):
@@ -155,25 +160,30 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             if sys_ in SYSTEMS and dd.el[kk] >= nav.elmin:
                 by_sys.setdefault(sys_, []).append(kk)
         used_now = []
+        n_f = min(nav.nf, obs.P.shape[1], obsb.P.shape[1])
         for sys_, ks in by_sys.items():
-            for f in range(nav.nf):
-                lam = obs.sig[sys_][uTYP.L][f].wavelength()
-                ok = [kk for kk in ks
-                      if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f],
-                                     obs.L[dd.iu[kk], f], obsb.L[dd.ir[kk], f])]
+            for f in range(n_f):
+                if sys_ == uGNSS.GLO:
+                    ok = [kk for kk in ks
+                          if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f])]
+                else:
+                    ok = [kk for kk in ks
+                          if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f],
+                                         obs.L[dd.iu[kk], f], obsb.L[dd.ir[kk], f])]
                 if len(ok) < 2:
                     continue
                 pool = [kk for kk in ok if not (sys_ == uGNSS.BDS and _is_bds_geo(int(dd.sat[kk])))] or ok
                 ridx = max(pool, key=lambda kk: dd.el[kk])
                 sr, iur, irr = int(dd.sat[ridx]), dd.iu[ridx], dd.ir[ridx]
-                a_ref = arc(sr, f, iur, irr)
-                used_now.append((sr, f))
+                lam_r = get_wavelengths(obs, sr, glo_ch=nav.glo_ch)[f]
+                has_cp_r = (0.0 not in (obs.L[iur, f], obsb.L[irr, f])) and lam_r > 0.0
+                a_ref = arc(sr, f, iur, irr) if has_cp_r else -1
+                if has_cp_r:
+                    used_now.append((sr, f))
                 for kk in ok:
                     if kk == ridx:
                         continue
                     st, iut, irt = int(dd.sat[kk]), dd.iu[kk], dd.ir[kk]
-                    a_tgt = arc(st, f, iut, irt)
-                    used_now.append((st, f))
                     has_sr, has_sb = hasattr(obs, "S"), hasattr(obsb, "S")
                     snrs = (
                         obs.S[iur, f] if has_sr else 0.0,
@@ -182,20 +192,33 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                         obsb.S[irt, f] if has_sb else 0.0,
                     )
                     w = dd_snr_weight(snrs)
-                    rows.append((
-                        k, f, lam, w, a_ref, a_tgt,
-                        obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
-                        obs.L[iur, f] * lam, obsb.L[irr, f] * lam,
-                        obs.L[iut, f] * lam, obsb.L[irt, f] * lam,
-                        *dd.rs[iur, :3], *dd.rs[iut, :3],
-                        *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
+                    if sys_ == uGNSS.GLO:
+                        w *= GLO_PR_EFACT
+                    if sys_ != uGNSS.GLO and lam_r > 0.0 and has_cp_r and 0.0 not in (obs.L[iut, f], obsb.L[irt, f]):
+                        a_tgt = arc(st, f, iut, irt)
+                        used_now.append((st, f))
+                        rows.append((
+                            k, f, lam_r, w, a_ref, a_tgt,
+                            obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
+                            obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,
+                            obs.L[iut, f] * lam_r, obsb.L[irt, f] * lam_r,
+                            *dd.rs[iur, :3], *dd.rs[iut, :3],
+                            *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
+                    else:
+                        pr_rows.append((
+                            k, f, 0.0, w, -1, -1,
+                            obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
+                            0.0, 0.0, 0.0, 0.0,
+                            *dd.rs[iur, :3], *dd.rs[iut, :3],
+                            *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
         for key in used_now:
             last_used[key] = k
     out = dict(rows=np.array(rows, dtype=float).reshape(-1, N_DD_COLS),
+               pr_rows=np.array(pr_rows, dtype=float).reshape(-1, N_DD_COLS),
                dop=np.array(dop, dtype=float).reshape(-1, N_DOP_COLS),
                tow=np.array(tow), rb=rb, pos0=pos0)
-    log(f"front end: {len(tow)} epochs, {len(rows)} DD rows, {len(dop)} Doppler rows, "
-        f"{n_arc} arcs ({time.perf_counter() - t0:.1f}s)")
+    log(f"front end: {len(tow)} epochs, {len(rows)} DD rows, {len(pr_rows)} PR-only rows, "
+        f"{len(dop)} Doppler rows, {n_arc} arcs ({time.perf_counter() - t0:.1f}s)")
     return out
 
 
@@ -205,4 +228,4 @@ def save(path, data):
 
 def load(path):
     z = np.load(path)
-    return {key: z[key] for key in ("rows", "dop", "tow", "rb", "pos0")}
+    return {key: z[key] for key in ("rows", "pr_rows", "dop", "tow", "rb", "pos0")}

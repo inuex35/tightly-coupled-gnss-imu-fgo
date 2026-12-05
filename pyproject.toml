@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gnss-fgo"
-version = "0.1.0"
+version = "1.0.0"
 description = "Tightly coupled GNSS RTK + IMU on GTSAM factor graphs"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,9 +12,8 @@ requires-python = ">=3.11"
 authors = [{ name = "inuex35" }]
 dependencies = [
     "numpy",
-    # gtsam and cssrlib deliberately do NOT come from PyPI — the
-    # pipeline needs custom factors and a fork-only DD-only RTK core.
-    # See requirements.txt for the exact install commands and the pin.
+    "cssrlib @ git+https://github.com/inuex35/cssrlib.git@6f7a56caf3e4eb5e8cd6159e8456a785110d8d09",
+    # gtsam-develop is installed separately (pip install gtsam-develop).
 ]
 
 [project.optional-dependencies]

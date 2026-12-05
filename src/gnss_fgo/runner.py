@@ -1,5 +1,7 @@
 """ImuGnssTc — single-phase IMU/GNSS tightly-coupled FGO runner & epoch flow."""
 
+import logging
+
 import gtsam
 import numpy as np
 from cssrlib.gnss import time2gpst, timediff
@@ -40,6 +42,30 @@ def update_smoother(tc, graph, values, key_idx):
     tc.isam2.update(graph, values, ts)
 
 
+_log = logging.getLogger(__name__)
+
+
+def _record_marginal_stds(tc, new_est, key_idx, info):
+    """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
+    info['mount_rpy_deg'] = np.rad2deg(
+        new_est.atRot3(tc.Mount(key_idx)).rpy())
+    try:
+        pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
+        info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
+        info['pose_pos_std'] = np.sqrt(np.maximum(pcov[3:], 0.0))
+        vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
+        info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
+        bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
+        info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
+        info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
+        mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
+        info['mount_std_deg'] = np.rad2deg(
+            np.sqrt(np.maximum(mcov, 0.0)))
+    except RuntimeError as ex:
+        info['cov_error'] = str(ex)
+        _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
+
+
 def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
     """Update FixedLagSmoother and return (pose_tc, ecef_tc, early_result)."""
     try:
@@ -47,7 +73,7 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
         new_est = tc.isam2.calculateEstimate()
     except (RuntimeError, IndexError, ValueError) as ex:
         info['error'] = str(ex)
-        return None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
+        return None, None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
 
     pose_tc = new_est.atPose3(tc.Pose(key_idx))
     tc.tc_bias = new_est.atConstantBias(tc.Bias(key_idx))
@@ -58,24 +84,8 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
     info['pose_rpy_deg'] = np.rad2deg(pose_tc.rotation().rpy())
     info['pose_enu'] = enu_tc
     info['vel_enu'] = np.asarray(new_est.atVector(tc.Vel(key_idx)), dtype=float)
-    try:
-        pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
-        info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
-        info['pose_pos_std'] = np.sqrt(np.maximum(pcov[3:], 0.0))
-        vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
-        info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
-        bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
-        info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
-        info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
-        if new_est.exists(tc.Mount(key_idx)):
-            info['mount_rpy_deg'] = np.rad2deg(
-                new_est.atRot3(tc.Mount(key_idx)).rpy())
-            mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
-            info['mount_std_deg'] = np.rad2deg(
-                np.sqrt(np.maximum(mcov, 0.0)))
-    except RuntimeError:
-        pass
-    return pose_tc, ecef_tc, None
+    _record_marginal_stds(tc, new_est, key_idx, info)
+    return pose_tc, ecef_tc, new_est, None
 
 
 # ── Epoch pipeline ────────────────────────────────────────────────────
@@ -221,7 +231,7 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         info['nhc'] = True
 
     # 4. Fixed-lag smoother update
-    pose_tc, ecef_tc, early = _solve_isam2(
+    pose_tc, ecef_tc, new_est, early = _solve_isam2(
         tc, graph, values, key_idx, R_enu2ecef, info)
     if early is not None:
         return early
@@ -230,11 +240,22 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     tc.nav.smode = 5
     float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
     tc.nav.x[0:3] = float_antenna_ecef
+    sat_res = {}
+    if new_est is not None:
+        for _, j_sat, _, factor in getattr(tc, "_last_cp_factors", ()):
+            try:
+                err = abs(float(factor.unwhitenedError(new_est)[0]))
+            except RuntimeError:
+                continue
+            if np.isfinite(err):
+                sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
     n_fixed, fixed_pos = _tc_ar.run_ar(
         tc, sat, el, tc._sat_states.amb_keys_dict(),
         key_pose=tc.Pose(key_idx),
         visible_sat_freqs=visible_sat_freqs,
-        seeded_sat_freqs=seeded_sat_freqs)
+        seeded_sat_freqs=seeded_sat_freqs,
+        sat_residuals=sat_res,
+        est=new_est)
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)
