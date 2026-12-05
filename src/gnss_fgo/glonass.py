@@ -66,11 +66,10 @@ def make_ddpr_ifb_factor(key_pose, key_ifb, pr_obs, delta_ch: float, sat_pts,
 def add_glo_dd_factors(ctx, tc, obs, obsb, obs_sd, iu, ir_map,
                        ref_idx, ref_sat, j_idx, j_sat, f, lams_ref,
                        sat_pts, pr_obs, sigma_pr, sigma_cp, seeded_ifb) -> int:
-    """Add GLONASS DDPR (efact or CustomFactor IFB) and optional meter-unit float DDCP."""
+    """Add GLONASS DDPR (IFB CustomFactor when dCh!=0) and meter-unit float DDCP."""
     n_added = 0
-    use_ifb = bool(getattr(tc.cfg, 'glo_ifb', 0))
-    delta_ch = glo_delta_channel(tc.nav.glo_ch, ref_sat, j_sat) if use_ifb else 0.0
-    if use_ifb and delta_ch != 0.0:
+    delta_ch = glo_delta_channel(tc.nav.glo_ch, ref_sat, j_sat)
+    if delta_ch != 0.0:
         k_ifb = ensure_ifb_key(
             tc, ctx.graph, ctx.values, ctx.existing_estimate, f, seeded_ifb)
         ctx.graph.add(make_ddpr_ifb_factor(
@@ -81,9 +80,6 @@ def add_glo_dd_factors(ctx, tc, obs, obsb, obs_sd, iu, ir_map,
             ctx.key_pose, *pr_obs, *sat_pts, tc.base_pt, ctx.lever,
             tc.ecef_T_nav, cauchy_noise(sigma_pr)))
     n_added += 1
-
-    if not getattr(tc.cfg, 'glo_ddcp', 0):
-        return n_added
 
     lams_j = get_wavelengths(obs_sd, j_sat, glo_ch=tc.nav.glo_ch)
     if (f >= len(lams_ref) or f >= len(lams_j)
