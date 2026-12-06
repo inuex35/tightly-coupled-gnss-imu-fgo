@@ -6,6 +6,7 @@ import numpy as np
 from .utils import cauchy_noise, get_wavelengths
 
 _SIGMA_IFB_PRIOR = 5.0  # loose prior [m/ch] on GLONASS FDMA code IFB slope
+_SIGMA_IFB_RW = 1e-3    # random walk [m/ch/epoch] to decouple old epochs in iSAM2
 
 
 def glo_channel(glo_ch: dict | None, sat: int) -> int:
@@ -23,23 +24,32 @@ def is_same_channel_pair(glo_ch: dict | None, ref_sat: int, tgt_sat: int) -> boo
     return glo_channel(glo_ch, ref_sat) == glo_channel(glo_ch, tgt_sat)
 
 
-def ifb_key(freq: int) -> int:
+def ifb_key(freq: int, gen: int = 0) -> int:
     """GTSAM key for the per-frequency GLONASS code IFB slope [m/ch]."""
-    return gtsam.symbol('i', int(freq))
+    return gtsam.symbol('i', int(freq) + int(gen) * 8)
 
 
 def ensure_ifb_key(tc, graph, values, existing_estimate, freq: int,
-                   seeded_ifb: set) -> int:
-    """Insert GLONASS IFB slope key once per frequency with a loose prior."""
-    k_ifb = ifb_key(freq)
-    if freq in seeded_ifb or values.exists(k_ifb):
-        return k_ifb
-    seeded_ifb.add(freq)
-    if existing_estimate is not None and existing_estimate.exists(k_ifb):
-        return k_ifb
-    values.insert(k_ifb, 0.0)
-    graph.addPriorDouble(k_ifb, 0.0, tc._noise1(_SIGMA_IFB_PRIOR))
-    return k_ifb
+                   seeded_ifb: dict) -> int:
+    """Return per-epoch GLONASS IFB key, chaining a random-walk factor in iSAM2."""
+    f = int(freq)
+    if f in seeded_ifb:
+        return seeded_ifb[f]
+    state = tc.__dict__.setdefault('_ifb_state', {})
+    k_old, gen = state.get(f, (None, -1))
+    gen += 1
+    k_new = ifb_key(f, gen)
+    if (k_old is not None and existing_estimate is not None
+            and existing_estimate.exists(k_old)):
+        values.insert(k_new, existing_estimate.atDouble(k_old))
+        graph.add(gtsam.BetweenFactorDouble(
+            k_old, k_new, 0.0, tc._noise1(_SIGMA_IFB_RW)))
+    else:
+        values.insert(k_new, 0.0)
+        graph.addPriorDouble(k_new, 0.0, tc._noise1(_SIGMA_IFB_PRIOR))
+    state[f] = (k_new, gen)
+    seeded_ifb[f] = k_new
+    return k_new
 
 
 def make_ddpr_ifb_factor(key_pose, key_ifb, pr_obs, delta_ch: float, sat_pts,

@@ -189,7 +189,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         visible_sat_freqs=set(), seeded_sat_freqs=set(),
     )
     n_dd = 0
-    seeded_ifb = set()
+    seeded_ifb = {}
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
     for sys_id in sorted(obs_sd.sig.keys(), key=int):

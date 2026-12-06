@@ -40,7 +40,7 @@ def test_glonass_ifb_ddpr_meter_ddcp_and_doppler():
         gtsam.symbol('x', 0), gtsam.Point3(0.0, 0.0, 0.0))
     assert n_dd == 4
     assert vis == {(int(s), 0) for s in sats}
-    assert values.exists(glonass.ifb_key(0))
+    assert values.exists(glonass.ifb_key(0, 0))
 
     seq_dop = factors._doppler_rows(tc, obs, obs_sd, rs, vs, sats, np.ones(n), iu)
     batch_dop = []
