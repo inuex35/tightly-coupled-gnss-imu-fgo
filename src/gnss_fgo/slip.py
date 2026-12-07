@@ -9,6 +9,7 @@ from .utils import get_wavelengths
 
 _DOP_SLIP_THRES_CYC = 1.0  # Doppler-phase cycle-slip threshold [cycles]
 _DOP_SLIP_MAX_DT_S = 1.0   # max epoch gap [s] for Doppler-integrated phase
+_POSTFIT_Z = 3.29          # two-sided N(0,1) quantile at alpha = 0.001 (same P_f as FFRT)
 
 
 @dataclass
@@ -27,6 +28,7 @@ class SatStateMap:
     track: dict = field(default_factory=dict)            # {(sat,f): SatState}
     prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): gf [m]}
     prev_dop_phi: dict = field(default_factory=dict)     # {(sat,f): (L, D, tow)}
+    postfit_jump: dict = field(default_factory=dict)     # {(sat,f): integer jump [cyc]}
     ref_sats: dict = field(default_factory=dict)         # {sys_id: sat}
     maxout: int = 5
 
@@ -92,6 +94,60 @@ def detect_dop_slip(obs, row, s, nf, tow, prev_dop) -> set:
                     slipped.add(f)
         prev_dop[key] = (L_val, D_val, tow)
     return slipped
+
+
+def integer_jump(res_m, lam, sigma_m, z=_POSTFIT_Z):
+    """Nonzero integer k if DDCP residual equals k*lam within z*sigma, else 0."""
+    k = int(round(res_m / lam))
+    if k != 0 and abs(res_m - k * lam) <= z * sigma_m:
+        return k
+    return 0
+
+
+def detect_postfit_slips(tc, est, cp_factors):
+    """Post-fit DDCP integer-jump check; returns (flagged, reset) (sat, freq) sets.
+
+    A slip of k cycles leaves a DDCP residual of exactly k*lam (within noise);
+    multipath or position error does not. If every pair of a (ref, freq) group
+    jumps, the reference arc is blamed. A jump is reset only when the same k
+    is seen on two consecutive epochs (a single epoch is left to the M-estimator).
+    """
+    jumps, groups = {}, {}
+    for ref_sat, j_sat, f, lam, sigma, factor in cp_factors:
+        if lam <= 0.0:
+            continue
+        try:
+            res = float(factor.unwhitenedError(est)[0])
+        except RuntimeError:
+            continue
+        groups.setdefault((ref_sat, f), []).append(
+            (j_sat, integer_jump(res, lam, sigma)))
+    for (ref_sat, f), items in groups.items():
+        if len(items) >= 2 and all(k != 0 for _, k in items):
+            ks = {k for _, k in items}
+            jumps[(ref_sat, f)] = -ks.pop() if len(ks) == 1 else 0
+            continue
+        jumps[(ref_sat, f)] = 0
+        for j_sat, k in items:
+            jumps[(j_sat, f)] = k
+
+    prev = tc._sat_states.postfit_jump
+    flagged, reset = set(), set()
+    for sf, k in jumps.items():
+        if k == 0:
+            prev.pop(sf, None)
+            continue
+        flagged.add(sf)
+        if prev.get(sf) == k:
+            reset.add(sf)
+            prev.pop(sf, None)
+        else:
+            prev[sf] = k
+    for sf in reset:
+        st = tc._sat_states.get(*sf)
+        st.amb_key = None
+        st.amb_gen += 1
+    return flagged, reset
 
 
 def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
