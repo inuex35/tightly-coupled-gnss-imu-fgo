@@ -1,5 +1,7 @@
 # tightly-coupled-gnss-imu-fgo
 
+[![DOI](https://zenodo.org/badge/github/1234333775.svg)](https://doi.org/10.5281/zenodo.24919214)
+
 **Open-source tightly-coupled GNSS RTK + IMU factor-graph optimization**
 
 *carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · ~2.5k LOC Python*
