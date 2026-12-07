@@ -10,7 +10,7 @@ repository-code: "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
 url: "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
 license: BSD-3-Clause
 version: "1.0.0"
-date-released: "2026-12-02"
+date-released: "2026-12-07"
 doi: "10.5281/zenodo.24919214"
 keywords:
   - GNSS
