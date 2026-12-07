@@ -1,7 +1,7 @@
 """Partial AR: a full-set decline with a clean core still fixes."""
 import numpy as np
 
-from gnss_fgo.ar import AmbiguityResolver
+from gnss_fgo.ar import AmbiguityResolver, ffrt_ratio_threshold
 
 
 def _problem(n_clean=6, n_noisy=3, seed=3):
@@ -21,7 +21,7 @@ def _problem(n_clean=6, n_noisy=3, seed=3):
 
 def test_partial_fix_accepts_the_clean_core():
     keys, vals, cov, el, truth = _problem()
-    r = AmbiguityResolver(thresar=3.0, thresar_min=1.5, thresar_max=3.0)
+    r = AmbiguityResolver(thresar=0.001, thresar_min=1.5, thresar_max=3.0)
     r.min_fix = 4  # synthetic problem is small
     res = r.resolve(vals, cov, keys, el, allow_partial=True)
     assert res.nb > 0
@@ -114,3 +114,11 @@ def test_batch_partial_drops_highest_residual_satellite():
 
     keep, _, ratio = _solve_partial_one(a, Q, min_pairs=4, res=res, sats=sats)
     assert list(keep) == [0, 1, 2, 3] and ratio > 3.0
+
+
+def test_ffrt_threshold_uses_p0():
+    r = AmbiguityResolver(thresar=0.001, thresar_min=1.5, thresar_max=3.0)
+    for nb in (6, 12, 16, 30):
+        assert r.ratio_threshold(nb) == ffrt_ratio_threshold(nb, p0=0.001)
+    for nb in (12, 16):
+        assert r.ratio_threshold(nb) < ffrt_ratio_threshold(nb, p0=3.0)

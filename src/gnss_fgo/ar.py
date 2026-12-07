@@ -16,6 +16,7 @@ from cssrlib.gnss import sat2prn, uGNSS
 from .utils import huber_noise, sorted_amb_items
 
 
+_FFRT_P0 = 0.001        # Teunissen FFRT target failure rate (0.1%)
 _FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
 _FFRT_MAX_RATIO = 3.0  # Teunissen FFRT upper clamp (P_f = 0.1%)
 _SIGMA_HOLD_CYC = 0.01  # DD integer-hold factor sigma [cycles] (~2 mm)
@@ -145,7 +146,7 @@ _FFRT_POLY_COEFFS = (
 )
 
 
-def ffrt_ratio_threshold(nb: int, p0: float = 0.001,
+def ffrt_ratio_threshold(nb: int, p0: float = _FFRT_P0,
                          thresar_min: float = _FFRT_MIN_RATIO,
                          thresar_max: float = _FFRT_MAX_RATIO) -> float:
     """Dimension-adaptive FFRT ratio threshold for ``nb`` DD candidates."""
@@ -381,7 +382,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
     if problem is None:
         return 0, None
     resolver = AmbiguityResolver(
-        thresar=_FFRT_MAX_RATIO,
+        thresar=_FFRT_P0,
         el_mask=float(tc.nav.elmaskar),
         thresar_min=_FFRT_MIN_RATIO,
         thresar_max=_FFRT_MAX_RATIO)
