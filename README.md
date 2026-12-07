@@ -60,19 +60,19 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 **Tokyo (`u-blox F9P`, 5 Hz) — Sequential, lever-arm-corrected:**
 
-| Sequence | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS |
-|---|---:|---:|---:|---:|---:|---:|
-| Odaiba | 6,206 | 49.3% | 0.072 m | 70.2% | 0.634 m | 0.058 m |
-| Shinjuku | 10,476 | 50.3% | 0.126 m | 82.0% | 1.778 m | 0.172 m |
+| Sequence | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS | Max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Odaiba | 6,206 | 49.3% | 0.072 m | 70.2% | 0.634 m | 0.058 m | 2.53 m |
+| Shinjuku | 10,476 | 50.3% | 0.126 m | 82.0% | 1.778 m | 0.172 m | 14.96 m |
 
 **Hong Kong (`u-blox F9P` + Xsens MTi-10 IMU) — Sequential, antenna-vs-GT:**
 
-| Sequence | Epochs | FIX % | median | <3 m | 3D RMS |
-|---|---:|---:|---:|---:|---:|
-| HK-Medium (TST) | 786 | 1.7% | 2.179 m | 70.5% | 4.112 m |
-| HK-Deep (Whampoa) | 1,535 | 25.4% | 1.040 m | 100.0% | 1.153 m |
-| HK-Harsh (Mongkok) | 3,350 | 4.1% | 4.398 m | 36.1% | 359.5 m |
-| HK-Tunnel (CHTunnel) | 288 | 32.3% | 3.876 m | 48.3% | 700.4 m |
+| Sequence | Epochs | FIX % | median | <3 m | 3D RMS | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| HK-Medium (TST) | 786 | 1.7% | 2.179 m | 70.5% | 4.112 m | 23.31 m |
+| HK-Deep (Whampoa) | 1,535 | 25.4% | 1.040 m | 100.0% | 1.153 m | 2.62 m |
+| HK-Harsh (Mongkok) | 3,350 | 4.1% | 4.398 m | 36.1% | 359.5 m | 1097.5 m |
+| HK-Tunnel (CHTunnel) | 288 | 32.3% | 3.876 m | 48.3% | 700.4 m | 1993.1 m |
 
 ## Quick start
 

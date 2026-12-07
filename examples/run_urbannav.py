@@ -141,7 +141,7 @@ def _print_lever_corrected(npz_path: Path, ref_csv: Path, is_batch: bool) -> Non
     rms = lambda x: float(np.sqrt(np.mean(x ** 2)))
     print(
         f"\nLever-corrected ({lev.round(3)} m): "
-        f"ALL RMS={rms(e3[valid]):.3f}m med={np.median(e3[valid]):.3f}m "
+        f"ALL RMS={rms(e3[valid]):.3f}m med={np.median(e3[valid]):.3f}m max={e3[valid].max():.2f}m "
         f"<0.5m={100 * (e3[valid] < 0.5).mean():.1f}% <3m={100 * (e3[valid] < 3.0).mean():.1f}% | "
         f"FIX({100 * fix.mean():.1f}%) RMS={rms(e3[fix]):.3f}m med={np.median(e3[fix]):.3f}m"
     )
