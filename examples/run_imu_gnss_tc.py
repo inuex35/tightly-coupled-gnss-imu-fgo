@@ -147,7 +147,7 @@ def main():
         enu_err = gn.ecef2enu(ecef2pos(ref_ecef), sol - ref_ecef)
         err_3d = np.linalg.norm(sol - ref_ecef)
         rec = {
-            'ep': ne, 'tag': tag, 'nb': nb, 'err': err_3d,
+            'ep': ne, 'tow': float(tow_obs), 'tag': tag, 'nb': nb, 'err': err_3d,
             'enu': enu_err,
             'sol_xyz': np.array(sol, copy=True),
             'truth_xyz': np.asarray(ref_ecef),
@@ -213,6 +213,7 @@ def main():
         # Always-present scalars / vectors
         out = {
             'ne': np.array([r.get('ep', r.get('ne', -1)) for r in results]),
+            'tow': np.array([r.get('tow', np.nan) for r in results]),
             'enu': np.array([r['enu'] for r in results]),
             'err3d': np.array([r['err'] for r in results]),
             'smode': np.array([4 if r['tag'] == 'FIX' else

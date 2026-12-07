@@ -375,15 +375,13 @@ def validate_fix(rows, accepted, cp_res, n_ep, cfg):
     n_res = np.bincount(k[resolved], minlength=n_ep)
     worst = np.zeros(n_ep)
     np.maximum.at(worst, k[resolved], np.abs(np.nan_to_num(cp_res[resolved], nan=np.inf)))
-    # Count unique satellites (both ref and tgt) per epoch
-    sats = np.zeros(n_ep, dtype=int)
-    for kk in range(n_ep):
-        mask = (k[resolved] == kk)
-        if not np.any(mask):
-            continue
-        unique_sats = set(rows[resolved & (k == kk), SATNO_REF].astype(int))
-        unique_sats.update(rows[resolved & (k == kk), SATNO_TGT].astype(int))
-        sats[kk] = len(unique_sats)
+    # Count unique satellites (both ref and tgt) per epoch in O(n_rows)
+    sat_sets = [set() for _ in range(n_ep)]
+    for i in np.flatnonzero(resolved):
+        ep = int(k[i])
+        sat_sets[ep].add(int(rows[i, SATNO_REF]))
+        sat_sets[ep].add(int(rows[i, SATNO_TGT]))
+    sats = np.fromiter((len(s) for s in sat_sets), dtype=int, count=n_ep)
     enough = (n_res >= cfg.fix_min_pairs) & (sats >= cfg.fix_min_sats)
     fix = enough & (worst <= cfg.fix_res)
     return fix, enough & ~fix, worst

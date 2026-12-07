@@ -1,6 +1,7 @@
 """Integer ambiguity resolution (LAMBDA and partial AR)."""
 
 from dataclasses import dataclass, field
+import logging
 
 import gtsam
 import numpy as np
@@ -16,6 +17,8 @@ from cssrlib.gnss import sat2prn, uGNSS
 from .utils import huber_noise, sorted_amb_items
 from .factors import ref_sat_var_proxy
 
+
+_log = logging.getLogger(__name__)
 
 _FFRT_P0 = 0.001        # Teunissen FFRT target failure rate (0.1%)
 _FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
@@ -430,7 +433,8 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
             visible_sat_freqs=visible_sat_freqs,
             seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
             sat_residuals=sat_residuals)
-    except Exception:
+    except Exception as ex:
+        _log.warning("run_ar failed: %s", ex)
         return 0, None
 
     if n_fixed <= 0 or fixed_pos is None:

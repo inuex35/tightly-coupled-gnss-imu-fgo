@@ -86,3 +86,37 @@ def test_lambda_parallel_matches_serial():
     for x, y in zip(b1, b2):
         assert list(x) == list(y)
     np.testing.assert_allclose(s1, s2)
+
+
+def test_validate_fix_counts_unique_sats():
+    from types import SimpleNamespace
+    from gnss_fgo.batch_ar import validate_fix
+    from gnss_fgo.batch_preparation import (
+        ARC_REF, ARC_TGT, EPOCH, N_DD_COLS, SATNO_REF, SATNO_TGT,
+    )
+
+    rows = np.zeros((3, N_DD_COLS))
+    for i, st in enumerate([2, 3, 4]):
+        rows[i, EPOCH] = 0
+        rows[i, ARC_REF], rows[i, ARC_TGT] = 10, 11 + i
+        rows[i, SATNO_REF], rows[i, SATNO_TGT] = 1, st
+    accepted = [(10, 11 + i, 0) for i in range(3)]
+    cp_res = np.zeros(3)
+
+    # 3 pairs sharing sat 1 -> 4 unique satellites {1, 2, 3, 4}
+    cfg4 = SimpleNamespace(fix_min_pairs=3, fix_min_sats=4, fix_res=0.05)
+    fix4, _, _ = validate_fix(rows, accepted, cp_res, 1, cfg4)
+    assert bool(fix4[0]) is True
+
+    cfg5 = SimpleNamespace(fix_min_pairs=3, fix_min_sats=5, fix_res=0.05)
+    fix5, _, _ = validate_fix(rows, accepted, cp_res, 1, cfg5)
+    assert bool(fix5[0]) is False
+
+
+def test_batch_config_falls_back_to_tc_imu_env(monkeypatch):
+    from gnss_fgo.config import BatchConfig
+
+    monkeypatch.delenv("IMU_ACC_NOISE", raising=False)
+    monkeypatch.setenv("ACC_NOISE", "2.89e-3")
+    cfg = BatchConfig()
+    np.testing.assert_allclose(cfg.acc_noise, np.full(3, 2.89e-3))

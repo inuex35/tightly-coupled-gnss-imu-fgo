@@ -68,15 +68,18 @@ class TcConfig:
 _TC_DEFAULTS = TcConfig()
 
 
-def _env_field(envname: str, default, vec: bool = False):
-    """Dataclass field whose default is read from ``envname`` at construction."""
-    if vec:
-        return field(default_factory=lambda: env_vector(envname, default))
-    if isinstance(default, int):
-        return field(default_factory=lambda: env_int(envname, default))
-    if isinstance(default, float):
-        return field(default_factory=lambda: env_float(envname, default))
-    return field(default_factory=lambda: os.environ.get(envname, default))
+def _env_field(envname: str, default, vec: bool = False, fallback: str | None = None):
+    """Dataclass field whose default is read from ``envname`` (or ``fallback``) at construction."""
+    def _get():
+        name = envname if (envname in os.environ or fallback is None) else fallback
+        if vec:
+            return env_vector(name, default)
+        if isinstance(default, int):
+            return env_int(name, default)
+        if isinstance(default, float):
+            return env_float(name, default)
+        return os.environ.get(name, default)
+    return field(default_factory=_get)
 
 
 @dataclass
@@ -88,9 +91,9 @@ class BatchConfig:
     #   auto: gtsam.cuda (cuDSS) when the gtsam build has it, else CPU LM
     max_iters: int = _env_field("BATCH_MAX_ITERS", 200)
 
-    # --- GNSS measurement model (defaults shared with TcConfig)
-    sig_pr: float = _env_field("BATCH_SIG_PR", _TC_DEFAULTS.err_a * _TC_DEFAULTS.err_eratio_pr)  # [m]
-    sig_cp: float = _env_field("BATCH_SIG_CP", _TC_DEFAULTS.err_a)  # [m]
+    # --- GNSS measurement model (batch uses tighter sigmas than sequential FLS)
+    sig_pr: float = _env_field("BATCH_SIG_PR", 0.1)    # [m]
+    sig_cp: float = _env_field("BATCH_SIG_CP", 0.001)  # [m]
     huber: float = _env_field("BATCH_HUBER", HUBER_K)
     cauchy: float = _env_field("BATCH_CAUCHY", CAUCHY_K)
     sig_amb: float = 30.0          # [cyc] SD ambiguity gauge prior
@@ -100,10 +103,10 @@ class BatchConfig:
 
     # --- IMU (datasheet + vehicle vibration PSD from utils)
     lever: np.ndarray = _env_field("LEVER_ARM", "0.31,0,0.55", vec=True)
-    acc_noise: np.ndarray = _env_field("IMU_ACC_NOISE", f"{IMU_ACCEL_NOISE:.6g}", vec=True)
-    gyro_noise: np.ndarray = _env_field("IMU_GYRO_NOISE", f"{IMU_GYRO_NOISE:.6g}", vec=True)
-    acc_bias_rw: float = _env_field("IMU_ACC_BIAS_RW", IMU_ACCEL_BIAS_SIGMA)
-    gyro_bias_rw: float = _env_field("IMU_GYRO_BIAS_RW", IMU_GYRO_BIAS_SIGMA)
+    acc_noise: np.ndarray = _env_field("IMU_ACC_NOISE", f"{IMU_ACCEL_NOISE:.6g}", vec=True, fallback="ACC_NOISE")
+    gyro_noise: np.ndarray = _env_field("IMU_GYRO_NOISE", f"{IMU_GYRO_NOISE:.6g}", vec=True, fallback="GYRO_NOISE")
+    acc_bias_rw: float = _env_field("IMU_ACC_BIAS_RW", IMU_ACCEL_BIAS_SIGMA, fallback="ACC_BIAS_RW")
+    gyro_bias_rw: float = _env_field("IMU_GYRO_BIAS_RW", IMU_GYRO_BIAS_SIGMA, fallback="GYRO_BIAS_RW")
     integ_cov: float = 1e-3
     gravity: float = _env_field("BATCH_GRAVITY", 9.81)
     nhc_sigmas: tuple = (_TC_DEFAULTS.nhc_sigma_lat, _TC_DEFAULTS.nhc_sigma_vert)
