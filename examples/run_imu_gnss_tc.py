@@ -110,7 +110,9 @@ def main():
     results = []
     ref_match_dt_max = 0.0
     maxage = float(os.environ.get('BASE_MAXAGE', '30.0'))
-    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=0.2)
+    dt_fill_env = os.environ.get('DT_FILL', '0.2').strip().lower()
+    dt_fill = None if dt_fill_env in ('', 'none', '0') else float(dt_fill_env)
+    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=dt_fill)
     for ne in range(nep):
         try:
             obs, obsb, dt_sync = next(sync_gen)

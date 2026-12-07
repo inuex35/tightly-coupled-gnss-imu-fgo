@@ -9,7 +9,7 @@
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
 - **Run on your own data** — supply `rover.obs`, `base.obs`, `base.nav`, `imu.csv`, and `LEVER_ARM` for online-style **Sequential** or highest-accuracy **Batch** post-processing
-- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset))
+- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset)) and UrbanNav Tokyo/Hong Kong datasets
 - **Embed or extend in Python** — call `ImuGnssTc` / `run_batch` as a library or swap GTSAM factors, robust noise, and AR strategies
 
 ![overview](docs/overview.png)
@@ -55,6 +55,24 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 ![tokyo_batch](docs/tokyo_batch.png)
 
 ![nagoya_batch](docs/nagoya_batch.png)
+
+### UrbanNav ([docs/urbannav.md](docs/urbannav.md)) — zero-shot with default PPC parameters
+
+**Tokyo (`u-blox F9P`, 5 Hz) — Sequential, lever-arm-corrected:**
+
+| Sequence | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS |
+|---|---:|---:|---:|---:|---:|---:|
+| Odaiba | 6,206 | 49.3% | 0.072 m | 70.2% | 0.634 m | 0.058 m |
+| Shinjuku | 10,476 | 50.3% | 0.126 m | 82.0% | 1.778 m | 0.172 m |
+
+**Hong Kong (`u-blox F9P` + Xsens MTi-10 IMU) — Sequential, antenna-vs-GT:**
+
+| Sequence | Epochs | FIX % | median | <3 m | 3D RMS |
+|---|---:|---:|---:|---:|---:|
+| HK-Medium (TST) | 786 | 1.7% | 2.179 m | 70.5% | 4.112 m |
+| HK-Deep (Whampoa) | 1,535 | 25.4% | 1.040 m | 100.0% | 1.153 m |
+| HK-Harsh (Mongkok) | 3,350 | 4.1% | 4.398 m | 36.1% | 359.5 m |
+| HK-Tunnel (CHTunnel) | 288 | 32.3% | 3.876 m | 48.3% | 700.4 m |
 
 ## Quick start
 
@@ -109,4 +127,4 @@ Minimal parameter surface — `TcConfig` has only **13** physical/statistical pa
 
 ## License
 
-BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset).
+BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) and [UrbanNav](https://github.com/IPNL-POLYU/UrbanNavDataset).
