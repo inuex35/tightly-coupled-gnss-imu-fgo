@@ -8,8 +8,6 @@ from cssrlib.gnss import prn2sat, rSigRnx, uGNSS, uTYP
 from factor_check import check_factor_jacobians
 from gnss_fgo import batch_preparation as bp, factors
 from gnss_fgo._extra_factors import (
-    DoubleDifferenceCarrierPhaseFactor,
-    DoubleDifferenceCarrierPhaseFactorArm,
     DoubleDifferenceCarrierPhaseIfbFactor,
     DoubleDifferenceCarrierPhaseIfbFactorArm,
     DoubleDifferencePseudorangeIfbFactor,
@@ -73,36 +71,20 @@ def test_glonass_ddcp_factor_jacobians():
     cp_obs = (21000000.1, 21000100.2, 22000000.3, 22000050.4)
     sat_pts = (SAT_REF_R, SAT_TGT_R, SAT_REF_B, SAT_TGT_B)
 
-    v_pt = gtsam.Values()
-    v_pt.insert(1, np.array(BASE + np.array([310.0, -220.0, 4.0])))
-    v_pt.insert(2, 100.0)
-    v_pt.insert(3, 88.0)
-
-    f_plain = DoubleDifferenceCarrierPhaseFactor(
-        1, 2, 3, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, noise)
-    check_factor_jacobians(f_plain, v_pt, atol=2e-4)
-
-    v_pt_ifb = gtsam.Values(v_pt)
+    v_pt_ifb = gtsam.Values()
+    v_pt_ifb.insert(1, np.array(BASE + np.array([310.0, -220.0, 4.0])))
+    v_pt_ifb.insert(2, 100.0)
+    v_pt_ifb.insert(3, 88.0)
     v_pt_ifb.insert(4, 0.025)
     f_plain_ifb = DoubleDifferenceCarrierPhaseIfbFactor(
         1, 2, 3, 4, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, 5.0, noise)
     check_factor_jacobians(f_plain_ifb, v_pt_ifb, atol=2e-4)
 
-    v_pose = gtsam.Values()
-    v_pose.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
-                                 gtsam.Point3(310.0, -220.0, 4.0)))
-    v_pose.insert(2, 100.0)
-    v_pose.insert(3, 88.0)
-
-    f_arm_ecef = DoubleDifferenceCarrierPhaseFactorArm(
-        1, 2, 3, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, lever, noise)
-    check_factor_jacobians(f_arm_ecef, v_pose, atol=2e-4)
-
-    f_arm_nav = DoubleDifferenceCarrierPhaseFactorArm(
-        1, 2, 3, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, lever, ecef_T_nav, noise)
-    check_factor_jacobians(f_arm_nav, v_pose, atol=2e-4)
-
-    v_pose_ifb = gtsam.Values(v_pose)
+    v_pose_ifb = gtsam.Values()
+    v_pose_ifb.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
+                                     gtsam.Point3(310.0, -220.0, 4.0)))
+    v_pose_ifb.insert(2, 100.0)
+    v_pose_ifb.insert(3, 88.0)
     v_pose_ifb.insert(4, 0.025)
 
     f_arm_ifb_ecef = DoubleDifferenceCarrierPhaseIfbFactorArm(

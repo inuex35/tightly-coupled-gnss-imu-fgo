@@ -2,8 +2,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
-#include "gnss_fgo/cpp/ddcp_factor.hpp"
-#include "gnss_fgo/cpp/ddpr_factor.hpp"
+#include "gnss_fgo/cpp/dd_ifb_factors.hpp"
 #include "gnss_fgo/cpp/sd_doppler_factor.hpp"
 
 namespace py = pybind11;
@@ -92,78 +91,6 @@ PYBIND11_MODULE(_extra_factors, m) {
             return self.evaluateError(pose, velocity, nullptr, nullptr);
           },
           py::arg("pose"), py::arg("velocity"));
-
-  py::class_<gnss_fgo::DoubleDifferenceCarrierPhaseFactor,
-             gtsam::NoiseModelFactor,
-             std::shared_ptr<gnss_fgo::DoubleDifferenceCarrierPhaseFactor>>(
-      m, "DoubleDifferenceCarrierPhaseFactor")
-      .def(py::init<gtsam::Key, gtsam::Key, gtsam::Key, double, double, double,
-                    double, const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, double, double,
-                    const gtsam::SharedNoiseModel&>(),
-           py::arg("positionKey"), py::arg("ambRefKey"),
-           py::arg("ambTargetKey"), py::arg("cpRovRefMeters"),
-           py::arg("cpBaseRefMeters"), py::arg("cpRovTargetMeters"),
-           py::arg("cpBaseTargetMeters"), py::arg("satRefRov"),
-           py::arg("satTargetRov"), py::arg("satRefBase"),
-           py::arg("satTargetBase"), py::arg("basePos"), py::arg("lamRef"),
-           py::arg("lamTarget"), py::arg("model") = defaultNoise)
-      .def("lamRef", &gnss_fgo::DoubleDifferenceCarrierPhaseFactor::lamRef)
-      .def("lamTarget",
-           &gnss_fgo::DoubleDifferenceCarrierPhaseFactor::lamTarget)
-      .def("equals", &gnss_fgo::DoubleDifferenceCarrierPhaseFactor::equals,
-           py::arg("expected"), py::arg("tol") = 1e-9)
-      .def(
-          "evaluateError",
-          [](const gnss_fgo::DoubleDifferenceCarrierPhaseFactor& self,
-             const gtsam::Point3& pos, double ambRef, double ambTarget) {
-            return self.evaluateError(pos, ambRef, ambTarget, nullptr, nullptr,
-                                      nullptr);
-          },
-          py::arg("pos"), py::arg("ambRef"), py::arg("ambTarget"));
-
-  py::class_<gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm,
-             gtsam::NoiseModelFactor,
-             std::shared_ptr<gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm>>(
-      m, "DoubleDifferenceCarrierPhaseFactorArm")
-      .def(py::init<gtsam::Key, gtsam::Key, gtsam::Key, double, double, double,
-                    double, const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, double, double, const gtsam::Point3&,
-                    const gtsam::SharedNoiseModel&>(),
-           py::arg("poseKey"), py::arg("ambRefKey"), py::arg("ambTargetKey"),
-           py::arg("cpRovRefMeters"), py::arg("cpBaseRefMeters"),
-           py::arg("cpRovTargetMeters"), py::arg("cpBaseTargetMeters"),
-           py::arg("satRefRov"), py::arg("satTargetRov"),
-           py::arg("satRefBase"), py::arg("satTargetBase"), py::arg("basePos"),
-           py::arg("lamRef"), py::arg("lamTarget"), py::arg("leverArm"),
-           py::arg("model") = defaultNoise)
-      .def(py::init<gtsam::Key, gtsam::Key, gtsam::Key, double, double, double,
-                    double, const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, double, double, const gtsam::Point3&,
-                    const gtsam::Pose3&, const gtsam::SharedNoiseModel&>(),
-           py::arg("poseKey"), py::arg("ambRefKey"), py::arg("ambTargetKey"),
-           py::arg("cpRovRefMeters"), py::arg("cpBaseRefMeters"),
-           py::arg("cpRovTargetMeters"), py::arg("cpBaseTargetMeters"),
-           py::arg("satRefRov"), py::arg("satTargetRov"),
-           py::arg("satRefBase"), py::arg("satTargetBase"), py::arg("basePos"),
-           py::arg("lamRef"), py::arg("lamTarget"), py::arg("leverArm"),
-           py::arg("ecef_T_nav"), py::arg("model") = defaultNoise)
-      .def("lamRef", &gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm::lamRef)
-      .def("lamTarget",
-           &gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm::lamTarget)
-      .def("equals", &gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm::equals,
-           py::arg("expected"), py::arg("tol") = 1e-9)
-      .def(
-          "evaluateError",
-          [](const gnss_fgo::DoubleDifferenceCarrierPhaseFactorArm& self,
-             const gtsam::Pose3& pose, double ambRef, double ambTarget) {
-            return self.evaluateError(pose, ambRef, ambTarget, nullptr, nullptr,
-                                      nullptr);
-          },
-          py::arg("pose"), py::arg("ambRef"), py::arg("ambTarget"));
 
   py::class_<
       gnss_fgo::DoubleDifferenceCarrierPhaseIfbFactor,

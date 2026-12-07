@@ -26,8 +26,6 @@ string(REPLACE "|" ";" GTSAM_INCLUDE_DIRS "${GTSAM_INCLUDE_DIRS_STR}")
 
 python_add_library(_extra_factors MODULE
   src/gnss_fgo/cpp/sd_doppler_factor.cpp
-  src/gnss_fgo/cpp/ddcp_factor.cpp
-  src/gnss_fgo/cpp/ddpr_factor.cpp
   src/gnss_fgo/cpp/bindings.cpp
   WITH_SOABI
 )

@@ -2,13 +2,12 @@
 
 #include <gtsam/geometry/Point3.h>
 #include <gtsam/geometry/Pose3.h>
+#include <gtsam/navigation/GnssCommon.h>
 #include <gtsam/nonlinear/NoiseModelFactorN.h>
 
 #include <memory>
 #include <optional>
 #include <string>
-
-#include "gnss_fgo/cpp/gnss_common.hpp"
 
 namespace gnss_fgo {
 

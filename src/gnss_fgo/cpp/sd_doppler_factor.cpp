@@ -4,8 +4,6 @@
 
 #include <iostream>
 
-#include "gnss_fgo/cpp/gnss_common.hpp"
-
 namespace gnss_fgo {
 namespace {
 
@@ -22,10 +20,10 @@ void initSingleDifferenceGeometry(
     double satClkDriftRef, double measRangeRateDiff, double* offset,
     gtsam::Point3* velCoeff) {
   gtsam::Point3 eTarget, eRef;
-  geodist(satPosTarget, receiverPosition, eTarget);
-  geodist(satPosRef, receiverPosition, eRef);
+  gtsam::gnss::geodist(satPosTarget, receiverPosition, eTarget);
+  gtsam::gnss::geodist(satPosRef, receiverPosition, eRef);
 
-  const double k = kOmge / kCLight;
+  const double k = gtsam::gnss::OMGE / gtsam::gnss::C_LIGHT;
   const double sagnacOffsetTarget =
       k * (satVelTarget.x() * receiverPosition.y() -
            satVelTarget.y() * receiverPosition.x());
@@ -38,7 +36,7 @@ void initSingleDifferenceGeometry(
 
   *offset = eTarget.dot(satVelTarget) - eRef.dot(satVelRef) +
             sagnacOffsetTarget - sagnacOffsetRef -
-            kCLight * (satClkDriftTarget - satClkDriftRef) -
+            gtsam::gnss::C_LIGHT * (satClkDriftTarget - satClkDriftRef) -
             measRangeRateDiff;
   *velCoeff = (velSagnacTarget - velSagnacRef) - (eTarget - eRef);
 }
