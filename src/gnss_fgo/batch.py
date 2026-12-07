@@ -37,7 +37,8 @@ def run_batch(meas, imu, cfg=None, log=print):
     # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial trajectory.
     t0 = time.perf_counter()
     g_graph, g_init = _graph.build_gnss_graph(
-        rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"))
+        rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"),
+        glo_cp_rows=meas.get("glo_cp_rows"))
     g_flt, _, _ = solve(g_graph, g_init)
     groups = _ar.group_epochs(rows)
     cov = _ar.arc_covariances(g_graph, g_flt, groups, n_ep, _graph.GNSS_DIMS)
