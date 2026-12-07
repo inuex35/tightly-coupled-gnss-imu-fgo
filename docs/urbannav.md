@@ -18,5 +18,5 @@ Note that UrbanNav Tokyo `reference.csv` and HK `gt.txt` are referenced to the v
 |---|---:|---:|---:|---:|---:|---:|---|
 | **HK-Medium (TST)** | 786 | 1.7% | 4.112 m | 2.179 m | 70.5% | 23.31 m | 1 Hz + extended `SKIP(ns=0)` blockage |
 | **HK-Deep (Whampoa)** | 1,535 | 25.4% | 1.153 m | 1.040 m | 100.0% | 2.62 m | Includes ~0.6 m GT-to-antenna offset |
-| **HK-Harsh (Mongkok)** | 3,350 | 4.1% | 359.5 m | 4.398 m | 36.1% | 1097.5 m | Partial GT (`max|dt|=585 s`) |
+| **HK-Harsh (Mongkok)** | 2,312 | 4.3% | 7.005 m | 2.798 m | 51.7% | 35.69 m | GT-matched segment (2,312 / 3,350 ep) |
 | **HK-Tunnel (CHTunnel)** | 288 | 32.3% | 700.4 m | 3.876 m | 48.3% | 1993.1 m | Includes full underwater tunnel outage |

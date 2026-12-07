@@ -71,7 +71,7 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 |---|---:|---:|---:|---:|---:|---:|
 | HK-Medium (TST) | 786 | 1.7% | 2.179 m | 70.5% | 4.112 m | 23.31 m |
 | HK-Deep (Whampoa) | 1,535 | 25.4% | 1.040 m | 100.0% | 1.153 m | 2.62 m |
-| HK-Harsh (Mongkok) | 3,350 | 4.1% | 4.398 m | 36.1% | 359.5 m | 1097.5 m |
+| HK-Harsh (Mongkok) | 2,312 | 4.3% | 2.798 m | 51.7% | 7.005 m | 35.69 m |
 | HK-Tunnel (CHTunnel) | 288 | 32.3% | 3.876 m | 48.3% | 700.4 m | 1993.1 m |
 
 ## Quick start
