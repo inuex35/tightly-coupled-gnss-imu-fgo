@@ -23,8 +23,8 @@ class TcConfig:
     """Minimal physical & statistical parameters for ImuGnssTc (env-overridable)."""
 
     # 1. GNSS observation model (4)
-    err_a: float = 0.001           # carrier-phase σ scale [m] at 45 dB-Hz
-    err_eratio_pr: float = 100.0   # pseudorange / carrier-phase σ ratio
+    err_a: float = 0.003           # carrier-phase σ scale [m] at 45 dB-Hz
+    err_eratio_pr: float = 300.0   # pseudorange / carrier-phase σ ratio
     elmin_deg: float = 15.0        # satellite elevation mask [deg]
     cnr_min_dbhz: float = 25.0     # minimum C/N0 [dB-Hz]
 
@@ -42,6 +42,12 @@ class TcConfig:
 
     # SD Doppler sigma [m/s] (env DOP_SIGMA0); 0.03 = mosaic-X5 open-sky velocity accuracy 3 cm/s RMS
     dop_sigma0: float = 0.03
+
+    # 4. IMU noise PSDs (env ACC_NOISE, GYRO_NOISE, ACC_BIAS_RW, GYRO_BIAS_RW)
+    acc_noise: float = IMU_ACCEL_NOISE
+    gyro_noise: float = IMU_GYRO_NOISE
+    acc_bias_rw: float = IMU_ACCEL_BIAS_SIGMA
+    gyro_bias_rw: float = IMU_GYRO_BIAS_SIGMA
 
     @classmethod
     def from_env(cls):

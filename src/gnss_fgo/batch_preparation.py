@@ -22,6 +22,7 @@ PR_RR, PR_BR, PR_RT, PR_BT = 6, 7, 8, 9          # pseudoranges [m]: rover/base 
 CP_RR, CP_BR, CP_RT, CP_BT = 10, 11, 12, 13      # carriers [m]
 SAT_RR, SAT_RT, SAT_BR, SAT_BT = (slice(14, 17), slice(17, 20),   # sat ECEF at rover
                                   slice(20, 23), slice(23, 26))   # / base signal time
+SATNO_REF = 26
 SATNO_TGT = 27
 N_DD_COLS = 28
 
@@ -183,7 +184,16 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                 if len(ok) < 2:
                     continue
                 pool = [kk for kk in ok if not (sys_ == uGNSS.BDS and _is_bds_geo(int(dd.sat[kk])))] or ok
-                ridx = max(pool, key=lambda kk: dd.el[kk])
+                # Variance-based ref sat selection: σ² ∝ snr_var_scale(snr) / sin²(el)
+                has_s_r = hasattr(obs, "S")
+                has_s_b = hasattr(obsb, "S")
+                def ref_var(kk):
+                    sin_el = max(np.sin(dd.el[kk]), 0.1)
+                    s_r = obs.S[dd.iu[kk], f] if has_s_r else 0.0
+                    s_b = obsb.S[dd.ir[kk], f] if has_s_b else 0.0
+                    s_eff = min(s_r, s_b) if s_r > 0 and s_b > 0 else max(s_r, s_b)
+                    return dd_snr_weight((s_eff, 0.0, 0.0, 0.0)) / (sin_el ** 2)
+                ridx = min(pool, key=ref_var)
                 sr, iur, irr = int(dd.sat[ridx]), dd.iu[ridx], dd.ir[ridx]
                 lam_r = get_wavelengths(obs, sr, glo_ch=nav.glo_ch)[f]
                 has_cp_r = (0.0 not in (obs.L[iur, f], obsb.L[irr, f])) and lam_r > 0.0

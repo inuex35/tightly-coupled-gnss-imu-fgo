@@ -14,6 +14,7 @@ from cssrlib.core.mlambda import (
 from cssrlib.gnss import sat2prn, uGNSS
 
 from .utils import huber_noise, sorted_amb_items
+from .factors import _snr_var_scale
 
 
 _FFRT_P0 = 0.001        # Teunissen FFRT target failure rate (0.1%)
@@ -34,10 +35,11 @@ class ArProblem:
     cross: np.ndarray
     elevations: dict = field(default_factory=dict)
     residuals: dict = field(default_factory=dict)
+    snr: dict = field(default_factory=dict)
 
 
 def build_problem(tc, sat_list, amb_dict, key_pose,
-                  el=None, visible_sat_freqs=None, seeded_sat_freqs=None,
+                  el=None, snr=None, visible_sat_freqs=None, seeded_sat_freqs=None,
                   sat_residuals=None):
     """Assemble ArProblem from live smoother variables, or None if unposed."""
     smoother = tc.isam2
@@ -94,8 +96,18 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
         elev = {int(s): el_by_sat[int(s)] for s, _ in keys}
     else:
         elev = {int(s): float(tc.nav.el[int(s) - 1]) for s, _ in keys}
+
+    if isinstance(snr, dict):
+        snr_dict = {int(s): float(snr.get(int(s), 0.0)) for s, _ in keys}
+    elif snr is not None and len(snr) == len(sat_list):
+        snr_by_sat = {int(s): float(s_val) for s, s_val in zip(sat_list, snr)}
+        snr_dict = {int(s): snr_by_sat[int(s)] for s, _ in keys}
+    else:
+        snr_dict = {}
+
     return ArProblem(keys=keys, values=values, cov=cov, cross=cross,
-                     elevations=elev, residuals=dict(sat_residuals or {}))
+                     elevations=elev, residuals=dict(sat_residuals or {}),
+                     snr=snr_dict)
 
 
 def fixed_state(tc, problem, result):
@@ -183,8 +195,13 @@ class AmbiguityResolver:
             nb, p0=self.thresar,
             thresar_min=self.thresar_min, thresar_max=self.thresar_max)
 
-    def double_difference(self, keys, elevations):
-        """Pick a reference per (constellation, frequency) and pair the rest."""
+    def double_difference(self, keys, elevations, snr=None):
+        """Pick a reference per (constellation, frequency) and pair the rest.
+
+        Variance proxy: σ² ∝ snr_var_scale(snr) / sin²(el).
+        With snr=0 the SNR term clips to unity, reducing to elevation-only selection.
+        """
+        snr_map = snr or {}
         by_group = {}
         for sat, freq in keys:
             if elevations.get(int(sat), -np.inf) < self.el_mask:
@@ -196,17 +213,24 @@ class AmbiguityResolver:
             members = sorted(by_group[group])
             if len(members) < 2:
                 continue
-            ref = max(members, key=lambda k: elevations.get(k[0], -np.inf))
+            # Variance-based: σ² ∝ snr_var_scale(snr) / sin²(el)
+            def var_proxy(k):
+                el_rad = elevations.get(k[0], 0.0)
+                sin_el = max(np.sin(el_rad), 0.1)
+                s = snr_map.get(k[0], 0.0)
+                return _snr_var_scale(s) / (sin_el ** 2)
+            ref = min(members, key=var_proxy)
             for key in members:
                 if key != ref:
                     pairs.append((ref, key))
         return pairs
 
     def resolve(self, float_values, covariance, keys, elevations,
-                allow_partial=False, residuals=None):
+                allow_partial=False, residuals=None, snr=None):
         """Fix the ambiguities."""
         keys = list(keys)
-        pairs = self.double_difference(keys, elevations)
+        snr_dict = snr or {}
+        pairs = self.double_difference(keys, elevations, snr_dict)
         full_sats = {s for ref, tgt in pairs for s in (ref[0], tgt[0])}
         if len(pairs) < self.min_fix or len(full_sats) < self.min_sats:
             return ResolverResult(pairs=pairs)
@@ -370,13 +394,13 @@ def _hold_fixed_dd(tc, amb_dict, res):
                         gtsam.FixedLagSmootherKeyTimestampMap())
 
 
-def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
+def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
              visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False,
              sat_residuals=None):
     """Run LAMBDA over the smoother's joint marginals. Returns (n_fixed, fixed_pos)."""
     problem = build_problem(
         tc, sat_list, amb_dict, key_pose,
-        el=el, visible_sat_freqs=visible_sat_freqs,
+        el=el, snr=snr, visible_sat_freqs=visible_sat_freqs,
         seeded_sat_freqs=seeded_sat_freqs,
         sat_residuals=sat_residuals)
     if problem is None:
@@ -388,7 +412,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
         thresar_max=_FFRT_MAX_RATIO)
     res = resolver.resolve(problem.values, problem.cov, problem.keys,
                            problem.elevations, allow_partial=allow_partial,
-                           residuals=problem.residuals)
+                           residuals=problem.residuals, snr=problem.snr)
     if res.nb <= 0:
         return 0, None
     fixed_pos = fixed_state(tc, problem, res)
@@ -397,7 +421,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
     return res.nb, fixed_pos
 
 
-def run_ar(tc, sat, el, amb_dict, key_pose=None,
+def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
            visible_sat_freqs=None, seeded_sat_freqs=None,
            sat_residuals=None):
     """Run LAMBDA AR (full fix, then partial-AR fallback). Returns (n_fixed, fixed_pos)."""
@@ -407,7 +431,7 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None,
     sat_list = [int(x) for x in sat]
     try:
         n_fixed, fixed_pos = _resolve(
-            tc, sat_list, amb_dict, key_pose, el=el,
+            tc, sat_list, amb_dict, key_pose, el=el, snr=snr,
             visible_sat_freqs=visible_sat_freqs,
             seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
             sat_residuals=sat_residuals)
