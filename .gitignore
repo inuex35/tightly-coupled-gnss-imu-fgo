@@ -6,3 +6,5 @@ build/
 ref/
 results/
 data/
+.pixi/
+pixi.lock

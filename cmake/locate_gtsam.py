@@ -1,12 +1,10 @@
-"""Build gnss_fgo._extra_factors against the installed gtsam shared library."""
+"""Locate the installed gtsam wheel and prepare matching headers for CMake."""
 
 import os
 import platform
 import subprocess
 import tempfile
 from pathlib import Path
-
-from setuptools import Extension, setup
 
 
 def _find_gtsam_pkg_dir() -> Path:
@@ -17,23 +15,41 @@ def _find_gtsam_pkg_dir() -> Path:
         import gtsam
         return Path(gtsam.__file__).resolve().parent
     except ImportError:
-        venv = os.environ.get("VIRTUAL_ENV")
-        if venv:
-            for p in Path(venv).glob("lib/python*/site-packages/gtsam"):
-                if (p / "libgtsam.so").exists():
-                    return p
+        for env_var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
+            prefix = os.environ.get(env_var)
+            if prefix:
+                for p in Path(prefix).glob("lib/python*/site-packages/gtsam"):
+                    if (p / "libgtsam.so").exists() or list(p.parent.glob("gtsam*.libs/libgtsam*.so*")):
+                        return p
         raise RuntimeError(
-            "Could not locate gtsam package. Install gtsam first or set GTSAM_LIB_DIR."
+            "Could not locate gtsam package. Install gtsam-develop first or set GTSAM_LIB_DIR."
         )
 
 
+def _find_gtsam_version(gtsam_pkg_dir: Path) -> str | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    for dist in ("gtsam-develop", "gtsam"):
+        try:
+            return version(dist)
+        except PackageNotFoundError:
+            pass
+    for dist_info in sorted(gtsam_pkg_dir.parent.glob("gtsam*dist-info")):
+        name = dist_info.name
+        if name.endswith(".dist-info"):
+            stem = name[: -len(".dist-info")]
+            for prefix in ("gtsam_develop-", "gtsam-"):
+                if stem.startswith(prefix):
+                    return stem[len(prefix) :]
+    return None
+
+
 def _find_gtsam_lib(gtsam_pkg_dir: Path) -> tuple[Path, Path]:
-    """Return (lib_dir, lib_file) for custom (gtsam/libgtsam*.so*) or wheel (.libs/libgtsam*.so*)."""
+    """Return (lib_dir, lib_file) for custom or wheel (.libs/libgtsam*.so*) installs."""
     direct = gtsam_pkg_dir / "libgtsam.so"
     if direct.exists():
         return gtsam_pkg_dir, direct
 
-    # PyPI wheels such as gtsam-develop bundle libs in <name>.libs directories.
     found: list[tuple[Path, Path]] = []
     for search_dir in [gtsam_pkg_dir, *sorted(gtsam_pkg_dir.parent.glob("gtsam*.libs"))]:
         if search_dir.is_dir():
@@ -41,8 +57,6 @@ def _find_gtsam_lib(gtsam_pkg_dir: Path) -> tuple[Path, Path]:
     if not found:
         raise RuntimeError(f"Could not find libgtsam shared library under {gtsam_pkg_dir}")
 
-    # Prefer the library whose file name carries the installed distribution version,
-    # which disambiguates gtsam vs gtsam-develop when both are present.
     ver = _find_gtsam_version(gtsam_pkg_dir)
     if ver:
         for lib_dir, lib_file in found:
@@ -58,26 +72,8 @@ def _has_tbb_symbols(lib_path: Path) -> bool:
     return b"tbb_allocator" in data or b"libtbb" in data
 
 
-def _find_gtsam_version(gtsam_pkg_dir: Path) -> str | None:
-    from importlib.metadata import PackageNotFoundError, version
-
-    for dist in ("gtsam-develop", "gtsam"):
-        try:
-            return version(dist)
-        except PackageNotFoundError:
-            pass
-    for dist_info in sorted(gtsam_pkg_dir.parent.glob("gtsam*dist-info")):
-        name = dist_info.name
-        if name.endswith(".dist-info"):
-            stem = name[:-len(".dist-info")]
-            for prefix in ("gtsam_develop-", "gtsam-"):
-                if stem.startswith(prefix):
-                    return stem[len(prefix):]
-    return None
-
-
 def _write_gtsam_config_h(config_h: Path, lib_file: Path, gtsam_version: str | None) -> None:
-    """Generate minimal gtsam/config.h matching the installed wheel without CMake/Boost libs."""
+    """Generate minimal gtsam/config.h matching the installed wheel."""
     use_tbb = _has_tbb_symbols(lib_file)
     ver = (gtsam_version or "4.3.0").split(".")
     major = int(ver[0]) if len(ver) > 0 and ver[0].isdigit() else 4
@@ -131,11 +127,13 @@ def _ensure_gtsam_headers(lib_file: Path, gtsam_version: str | None) -> tuple[Pa
         repo = os.environ.get("GTSAM_GIT_URL", "https://github.com/borglab/gtsam.git")
         try:
             subprocess.check_call(
-                ["git", "clone", "--depth", "1", "--branch", tag, repo, str(cache_root)]
+                ["git", "clone", "--depth", "1", "--branch", tag, repo, str(cache_root)],
+                stdout=subprocess.DEVNULL,
             )
         except subprocess.CalledProcessError:
             subprocess.check_call(
-                ["git", "clone", "--depth", "1", repo, str(cache_root)]
+                ["git", "clone", "--depth", "1", repo, str(cache_root)],
+                stdout=subprocess.DEVNULL,
             )
     config_h = bld_dir / "gtsam" / "config.h"
     dllexport_h = bld_dir / "gtsam" / "dllexport.h"
@@ -153,32 +151,25 @@ def _ensure_gtsam_headers(lib_file: Path, gtsam_version: str | None) -> tuple[Pa
     return cache_root, bld_dir
 
 
-gtsam_pkg_dir = _find_gtsam_pkg_dir()
-gtsam_lib_dir, gtsam_lib_file = _find_gtsam_lib(gtsam_pkg_dir)
-gtsam_src, gtsam_bld = _ensure_gtsam_headers(
-    gtsam_lib_file, _find_gtsam_version(gtsam_pkg_dir)
-)
+def main() -> None:
+    gtsam_pkg_dir = _find_gtsam_pkg_dir()
+    gtsam_lib_dir, gtsam_lib_file = _find_gtsam_lib(gtsam_pkg_dir)
+    gtsam_version = _find_gtsam_version(gtsam_pkg_dir)
+    gtsam_src, gtsam_bld = _ensure_gtsam_headers(gtsam_lib_file, gtsam_version)
 
-compile_args = ["-O3", "-std=c++17", "-fvisibility=hidden"]
-if platform.machine() in ("x86_64", "AMD64"):
-    # Match baseline manylinux wheels (EIGEN_DEFAULT_ALIGN_BYTES=16 / malloc-aligned)
-    # on distros whose g++ defaults to x86-64-v3 (AVX enabled -> 32-byte Eigen align).
-    compile_args.append("-mno-avx")
-
-ext = Extension(
-    "gnss_fgo._extra_factors",
-    sources=["src/gnss_fgo/cpp/extra_factors.cpp"],
-    include_dirs=[
+    inc_dirs = [
         str(gtsam_src),
         str(gtsam_bld),
         str(gtsam_src / "gtsam" / "3rdparty" / "Eigen"),
         str(gtsam_src / "wrap" / "pybind11" / "include"),
-        "/usr/include",
-    ],
-    runtime_library_dirs=[str(gtsam_lib_dir)],
-    extra_link_args=[str(gtsam_lib_file)],
-    extra_compile_args=compile_args,
-    language="c++",
-)
+    ]
+    no_avx = "1" if platform.machine() in ("x86_64", "AMD64") else "0"
 
-setup(ext_modules=[ext])
+    print(str(gtsam_lib_dir))
+    print(str(gtsam_lib_file))
+    print("|".join(inc_dirs))
+    print(no_avx)
+
+
+if __name__ == "__main__":
+    main()

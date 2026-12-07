@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "tightly-coupled-gnss-imu-fgo: Open-Source Tightly-Coupled GNSS RTK + IMU Factor Graph Optimization"
+message: "If you use this software in your research or work, please cite it as below."
+type: software
+authors:
+  - family-names: "Inoue"
+    given-names: "Kosuke"
+    # orcid: "https://orcid.org/0000-0000-0000-0000"  # あればコメント解除
+repository-code: "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
+url: "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
+license: BSD-3-Clause
+version: "1.0.0"
+date-released: "2026-12-02"
+# doi: "10.5281/zenodo.XXXXXXX"  # Zenodo で Concept DOI が発行されたらコメント解除して追記
+keywords:
+  - GNSS
+  - RTK
+  - IMU
+  - factor-graph-optimization
+  - GTSAM
+  - tightly-coupled
+  - sensor-fusion
+  - ambiguity-resolution

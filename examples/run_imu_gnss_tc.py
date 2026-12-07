@@ -46,13 +46,11 @@ def main():
     decb = rn.rnxdec()
     dec.decode_obsh(obsfile)
     decb.decode_obsh(basefile)
-    # GLONASS is excluded: FDMA inter-channel biases do not cancel in the
-    # double difference, so the DD-only core cannot use it (its biased
-    # pseudoranges would poison the float solution).
+    # GLONASS uses DDPR + SD Doppler (+ same-channel DDCP when FDMA channels match).
     sigs, sigsb = auto_detect_signals(
         dec.sig_map, decb.sig_map, max_freq=nav_nf,
         required=(uTYP.C, uTYP.L, uTYP.S),
-        systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS],
+        systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS, gn.uGNSS.GLO],
         strict_freq=False,
     )
     # Add rover Doppler on the same picked bands (base has no Doppler,
@@ -75,6 +73,7 @@ def main():
     decb.setSignals(sigsb)
     nav = gn.Nav(nf=nav_nf)
     dec.decode_nav(navfile, nav)
+    nav.glo_ch.update(dec.glo_ch)
 
     base_ecef = np.array(list(decb.pos))
     if np.linalg.norm(base_ecef) == 0:
