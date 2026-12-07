@@ -76,6 +76,7 @@ def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
         return None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
 
     pose_tc = new_est.atPose3(tc.Pose(key_idx))
+    tc._last_estimate = new_est
     tc.tc_bias = new_est.atConstantBias(tc.Bias(key_idx))
     enu_tc = np.array(pose_tc.translation())
     ecef_tc = R_enu2ecef @ enu_tc + tc.base_ecef
@@ -236,24 +237,29 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     if early is not None:
         return early
 
-    # 5. Continuous LAMBDA ambiguity resolution & solution output
+    # 5. Post-fit DDCP integer-jump slip check, then continuous LAMBDA AR
+    flagged, reset = _tc_slip.detect_postfit_slips(
+        tc, tc._last_estimate, getattr(tc, '_last_cp_factors', ()))
+    info['n_postfit_slip'] = len(reset)
     tc.nav.smode = 5
     float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
     tc.nav.x[0:3] = float_antenna_ecef
     sat_res = {}
-    est = tc.isam2.calculateEstimate() if tc.isam2 is not None else None
+    est = tc._last_estimate
     if est is not None:
-        for _, j_sat, _, factor in getattr(tc, "_last_cp_factors", ()):
+        for _, j_sat, _, _, _, factor in getattr(tc, "_last_cp_factors", ()):
             try:
                 err = abs(float(factor.unwhitenedError(est)[0]))
             except RuntimeError:
                 continue
             if np.isfinite(err):
                 sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
+    amb_dict = {k: v for k, v in tc._sat_states.amb_keys_dict().items()
+                if k not in flagged}
     n_fixed, fixed_pos = _tc_ar.run_ar(
-        tc, sat, el, tc._sat_states.amb_keys_dict(),
+        tc, sat, el, amb_dict,
         key_pose=tc.Pose(key_idx),
-        visible_sat_freqs=visible_sat_freqs,
+        visible_sat_freqs=visible_sat_freqs - flagged,
         seeded_sat_freqs=seeded_sat_freqs,
         sat_residuals=sat_res)
 

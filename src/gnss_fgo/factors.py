@@ -206,7 +206,7 @@ def _build_glo_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam_ref, lam_j,
         lam_ref, lam_j, float(delta_ch),
         ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
     ctx.graph.add(factor)
-    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), factor))
+    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), 0.0, float(sigma), factor))
     return 1
 
 
@@ -236,7 +236,7 @@ def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
         ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam,
         ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
     ctx.graph.add(factor)
-    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), factor))
+    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), float(lam), float(sigma), factor))
     return 1
 
 
@@ -245,6 +245,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                      key_pose, lever, existing_estimate=None):
     """Build pure C++ DDPR + DDCP factors; return (n_dd, visible_sat_freqs, seeded_sat_freqs)."""
     ns = len(sat)
+    tc._last_cp_factors = []
     if ns == 0 or obsb is None or obs_sd is None:
         return 0, set(), set()
     nf = tc.nav.nf
