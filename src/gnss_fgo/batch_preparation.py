@@ -10,7 +10,7 @@ from cssrlib.gnss import rSigRnx, sat2prn, uGNSS, uTYP
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
-from .factors import _is_bds_geo, dd_snr_weight
+from .factors import _is_bds_geo, dd_snr_weight, ref_sat_var_proxy
 from .slip import detect_dop_slip, detect_gf_slip
 from .utils import GLO_PR_EFACT, auto_detect_signals, get_wavelengths
 
@@ -188,11 +188,10 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                 has_s_r = hasattr(obs, "S")
                 has_s_b = hasattr(obsb, "S")
                 def ref_var(kk):
-                    sin_el = max(np.sin(dd.el[kk]), 0.1)
                     s_r = obs.S[dd.iu[kk], f] if has_s_r else 0.0
                     s_b = obsb.S[dd.ir[kk], f] if has_s_b else 0.0
                     s_eff = min(s_r, s_b) if s_r > 0 and s_b > 0 else max(s_r, s_b)
-                    return dd_snr_weight((s_eff, 0.0, 0.0, 0.0)) / (sin_el ** 2)
+                    return ref_sat_var_proxy(dd.el[kk], s_eff)
                 ridx = min(pool, key=ref_var)
                 sr, iur, irr = int(dd.sat[ridx]), dd.iu[ridx], dd.ir[ridx]
                 lam_r = get_wavelengths(obs, sr, glo_ch=nav.glo_ch)[f]

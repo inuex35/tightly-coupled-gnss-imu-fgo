@@ -224,11 +224,12 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         pred_nav.pose(), R_enu2ecef @ pred_enu + tc.base_ecef)
 
     # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
+    snr_per_sat = _tc_factors.max_snr_per_sat(obs, iu, tc.nav.nf)
     n_dd, visible_sat_freqs, seeded_sat_freqs = _tc_factors.build_dd_factors(
         tc, graph, values, obs, obsb, obs_sd,
         rs, rsb, sat, el, iu, ir_map,
         tc.Pose(key_idx), tc.lever_arm_tc,
-        existing_estimate=estimate)
+        existing_estimate=estimate, snr=snr_per_sat)
     info['n_dd'] = n_dd
     _tc_factors.add_sd_doppler_factors(
         tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el, iu,
@@ -261,19 +262,10 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
                 sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
     amb_dict = {k: v for k, v in tc._sat_states.amb_keys_dict().items()
                 if k not in flagged}
-    # Per-satellite SNR (max across visible frequencies) for AR ref-sat selection
-    has_s = hasattr(obs, "S")
-    snr_per_sat = {}
-    if has_s:
-        for si, i_obs in enumerate(iu):
-            s = int(sat[si])
-            snr_vals = [obs.S[i_obs, f] for f in range(min(obs.S.shape[1], 3)) if obs.S[i_obs, f] > 0]
-            if snr_vals:
-                snr_per_sat[s] = max(snr_vals)
     n_fixed, fixed_pos = _tc_ar.run_ar(
         tc, sat, el, amb_dict,
         key_pose=tc.Pose(key_idx),
-        snr=snr_per_sat if snr_per_sat else None,
+        snr=snr_per_sat,
         visible_sat_freqs=visible_sat_freqs - flagged,
         seeded_sat_freqs=seeded_sat_freqs,
         sat_residuals=sat_res)

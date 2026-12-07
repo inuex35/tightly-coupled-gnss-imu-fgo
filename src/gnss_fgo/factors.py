@@ -70,12 +70,28 @@ def dd_obs_sigma(tc, is_pseudorange, snrs, dt_s):
     return float(np.sqrt(var_dd))
 
 
-def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
-    """Select the non-BDS-GEO reference satellite with minimum estimated variance.
+def ref_sat_var_proxy(el_rad: float, snr_dbhz: float = 0.0) -> float:
+    """Variance proxy σ² ∝ _snr_var_scale(snr) / sin²(el) for DD ref-sat selection."""
+    sin_el = max(float(np.sin(el_rad)), 0.1)
+    return _snr_var_scale(snr_dbhz) / (sin_el * sin_el)
 
-    Variance proxy: σ² ∝ snr_var_scale(snr) / sin²(el).
-    With snr=0 the SNR term clips to unity, reducing to elevation-only selection.
-    """
+
+def max_snr_per_sat(obs, iu, nf: int) -> np.ndarray:
+    """Per-satellite max C/N0 [dB-Hz] across up to ``nf`` bands (0.0 if absent)."""
+    ns = len(iu)
+    out = np.zeros(ns)
+    if not hasattr(obs, "S") or ns == 0:
+        return out
+    n_cols = min(int(nf), obs.S.shape[1])
+    for i, row_u in enumerate(iu):
+        vals = [obs.S[row_u, f] for f in range(n_cols) if obs.S[row_u, f] > 0]
+        if vals:
+            out[i] = max(vals)
+    return out
+
+
+def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
+    """Select the non-BDS-GEO reference satellite with minimum estimated variance."""
     prev_ref = tc._sat_states.ref_sats.get(sys_id)
     sats_in_sys = [sat[i] for i in idx_sys]
     prev_is_geo = (sys_id == uGNSS.BDS and prev_ref is not None
@@ -87,13 +103,9 @@ def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
             if not (sys_id == uGNSS.BDS and _is_bds_geo(sat[i]))]
     if not pool:
         pool = idx_sys
-    pool_arr = np.array(pool)
-
-    sin_el = np.maximum(np.sin(el[pool_arr]), 0.1)
-    snr_pool = np.zeros(len(pool_arr)) if snr is None else np.array([snr[i] for i in pool_arr])
-    var_proxy = np.array([_snr_var_scale(s) for s in snr_pool]) / (sin_el ** 2)
-    ref_idx = int(pool_arr[np.argmin(var_proxy)])
-    return ref_idx, sat[ref_idx]
+    ref_idx = min(pool, key=lambda i: ref_sat_var_proxy(
+        el[i], 0.0 if snr is None else snr[i]))
+    return int(ref_idx), sat[ref_idx]
 
 
 def _is_bds_geo(prn_sat: int) -> bool:
@@ -250,7 +262,7 @@ def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
 
 def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                      rs, rsb, sat, el, iu, ir_map,
-                     key_pose, lever, existing_estimate=None):
+                     key_pose, lever, existing_estimate=None, snr=None):
     """Build pure C++ DDPR + DDCP factors; return (n_dd, visible_sat_freqs, seeded_sat_freqs)."""
     ns = len(sat)
     tc._last_cp_factors = []
@@ -258,6 +270,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         return 0, set(), set()
     nf = tc.nav.nf
     dt_s = float(tc._epoch_dt)
+    snr_per_sat = max_snr_per_sat(obs, iu, nf) if snr is None else snr
     ctx = _DdGraphCtx(
         tc=tc, graph=graph, values=values, key_pose=key_pose, lever=lever,
         existing_estimate=existing_estimate, new_amb={},
@@ -270,14 +283,6 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         idx_sys = np.where(sat_sys_for_obs == int(sys_id))[0].tolist()
         if len(idx_sys) < 2:
             continue
-        # Per-satellite SNR (max across visible frequencies) for ref-sat selection
-        has_s_r = hasattr(obs, "S")
-        snr_per_sat = np.zeros(ns)
-        if has_s_r:
-            for i in idx_sys:
-                row_u = iu[i]
-                snr_vals = [obs.S[row_u, f] for f in range(min(nf, obs.S.shape[1])) if obs.S[row_u, f] > 0]
-                snr_per_sat[i] = max(snr_vals) if snr_vals else 0.0
         ref_idx, ref_sat = _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr_per_sat)
         tc._sat_states.ref_sats[sys_id] = ref_sat
         if ref_sat not in ir_map:

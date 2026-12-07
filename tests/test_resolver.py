@@ -51,3 +51,9 @@ def test_double_difference_prefers_higher_snr_over_slightly_higher_el():
     pairs = AmbiguityResolver().double_difference(KEYS, el, snr=snr)
     refs = {ref for ref, _ in pairs}
     assert refs == {(2, 0)}
+
+
+def test_ref_sat_var_proxy_monotonic_in_el_and_snr():
+    from gnss_fgo.factors import ref_sat_var_proxy
+    assert ref_sat_var_proxy(1.2, 40.0) < ref_sat_var_proxy(0.6, 40.0)
+    assert ref_sat_var_proxy(0.8, 45.0) < ref_sat_var_proxy(0.8, 30.0)
