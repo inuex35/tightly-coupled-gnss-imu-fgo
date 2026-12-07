@@ -36,3 +36,18 @@ def test_reference_is_shared_within_group():
 def test_elevation_mask_drops_low_sats():
     pairs = AmbiguityResolver(el_mask=0.6).double_difference(KEYS, EL)
     assert 4 not in {s for pair in pairs for (s, _) in pair}
+
+
+def test_double_difference_picks_highest_elevation_when_no_snr():
+    el = {1: 0.5, 2: 0.7, 3: 0.9, 4: 1.2}
+    pairs = AmbiguityResolver().double_difference(KEYS, el)
+    refs = {ref for ref, _ in pairs}
+    assert refs == {(4, 0)}
+
+
+def test_double_difference_prefers_higher_snr_over_slightly_higher_el():
+    el = {1: 1.0, 2: 0.9, 3: 0.5, 4: 0.4}
+    snr = {1: 25.0, 2: 45.0, 3: 30.0, 4: 30.0}
+    pairs = AmbiguityResolver().double_difference(KEYS, el, snr=snr)
+    refs = {ref for ref, _ in pairs}
+    assert refs == {(2, 0)}

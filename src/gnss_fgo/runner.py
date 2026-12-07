@@ -126,7 +126,12 @@ def _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef):
 def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     """Initialize FixedLagSmoother and add epoch-0 priors for Pose(0), Vel(0), Bias(0)."""
     pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef)
-    tc.imu_params = make_imu_params()
+    tc.imu_params = make_imu_params(
+        accel_noise=tc.cfg.acc_noise,
+        gyro_noise=tc.cfg.gyro_noise,
+        accel_bias_sigma=tc.cfg.acc_bias_rw,
+        gyro_bias_sigma=tc.cfg.gyro_bias_rw,
+    )
     tc.lever_arm_tc = gtsam.Point3(*tc.lever_arm)
     params = gtsam.ISAM2Params()
     params.setFactorization("QR")
@@ -256,9 +261,19 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
                 sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
     amb_dict = {k: v for k, v in tc._sat_states.amb_keys_dict().items()
                 if k not in flagged}
+    # Per-satellite SNR (max across visible frequencies) for AR ref-sat selection
+    has_s = hasattr(obs, "S")
+    snr_per_sat = {}
+    if has_s:
+        for si, i_obs in enumerate(iu):
+            s = int(sat[si])
+            snr_vals = [obs.S[i_obs, f] for f in range(min(obs.S.shape[1], 3)) if obs.S[i_obs, f] > 0]
+            if snr_vals:
+                snr_per_sat[s] = max(snr_vals)
     n_fixed, fixed_pos = _tc_ar.run_ar(
         tc, sat, el, amb_dict,
         key_pose=tc.Pose(key_idx),
+        snr=snr_per_sat if snr_per_sat else None,
         visible_sat_freqs=visible_sat_freqs - flagged,
         seeded_sat_freqs=seeded_sat_freqs,
         sat_residuals=sat_res)

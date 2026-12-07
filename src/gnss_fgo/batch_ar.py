@@ -11,7 +11,7 @@ from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
 from .ar import ffrt_ratio_threshold
-from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_TGT
+from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
@@ -375,9 +375,15 @@ def validate_fix(rows, accepted, cp_res, n_ep, cfg):
     n_res = np.bincount(k[resolved], minlength=n_ep)
     worst = np.zeros(n_ep)
     np.maximum.at(worst, k[resolved], np.abs(np.nan_to_num(cp_res[resolved], nan=np.inf)))
+    # Count unique satellites (both ref and tgt) per epoch
     sats = np.zeros(n_ep, dtype=int)
-    for kk, _ in set(zip(k[resolved], rows[resolved, SATNO_TGT].astype(int))):
-        sats[kk] += 1
+    for kk in range(n_ep):
+        mask = (k[resolved] == kk)
+        if not np.any(mask):
+            continue
+        unique_sats = set(rows[resolved & (k == kk), SATNO_REF].astype(int))
+        unique_sats.update(rows[resolved & (k == kk), SATNO_TGT].astype(int))
+        sats[kk] = len(unique_sats)
     enough = (n_res >= cfg.fix_min_pairs) & (sats >= cfg.fix_min_sats)
     fix = enough & (worst <= cfg.fix_res)
     return fix, enough & ~fix, worst

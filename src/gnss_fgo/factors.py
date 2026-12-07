@@ -70,8 +70,12 @@ def dd_obs_sigma(tc, is_pseudorange, snrs, dt_s):
     return float(np.sqrt(var_dd))
 
 
-def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el):
-    """Select the highest-elevation non-BDS-GEO reference satellite."""
+def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
+    """Select the non-BDS-GEO reference satellite with minimum estimated variance.
+
+    Variance proxy: σ² ∝ snr_var_scale(snr) / sin²(el).
+    With snr=0 the SNR term clips to unity, reducing to elevation-only selection.
+    """
     prev_ref = tc._sat_states.ref_sats.get(sys_id)
     sats_in_sys = [sat[i] for i in idx_sys]
     prev_is_geo = (sys_id == uGNSS.BDS and prev_ref is not None
@@ -84,7 +88,11 @@ def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el):
     if not pool:
         pool = idx_sys
     pool_arr = np.array(pool)
-    ref_idx = int(pool_arr[np.argmax(el[pool_arr])])
+
+    sin_el = np.maximum(np.sin(el[pool_arr]), 0.1)
+    snr_pool = np.zeros(len(pool_arr)) if snr is None else np.array([snr[i] for i in pool_arr])
+    var_proxy = np.array([_snr_var_scale(s) for s in snr_pool]) / (sin_el ** 2)
+    ref_idx = int(pool_arr[np.argmin(var_proxy)])
     return ref_idx, sat[ref_idx]
 
 
@@ -262,7 +270,15 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         idx_sys = np.where(sat_sys_for_obs == int(sys_id))[0].tolist()
         if len(idx_sys) < 2:
             continue
-        ref_idx, ref_sat = _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el)
+        # Per-satellite SNR (max across visible frequencies) for ref-sat selection
+        has_s_r = hasattr(obs, "S")
+        snr_per_sat = np.zeros(ns)
+        if has_s_r:
+            for i in idx_sys:
+                row_u = iu[i]
+                snr_vals = [obs.S[row_u, f] for f in range(min(nf, obs.S.shape[1])) if obs.S[row_u, f] > 0]
+                snr_per_sat[i] = max(snr_vals) if snr_vals else 0.0
+        ref_idx, ref_sat = _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr_per_sat)
         tc._sat_states.ref_sats[sys_id] = ref_sat
         if ref_sat not in ir_map:
             continue
