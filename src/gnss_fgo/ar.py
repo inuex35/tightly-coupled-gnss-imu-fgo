@@ -1,6 +1,7 @@
 """Integer ambiguity resolution (LAMBDA and partial AR)."""
 
 from dataclasses import dataclass, field
+import logging
 
 import gtsam
 import numpy as np
@@ -14,8 +15,10 @@ from cssrlib.core.mlambda import (
 from cssrlib.gnss import sat2prn, uGNSS
 
 from .utils import huber_noise, sorted_amb_items
-from .factors import _snr_var_scale
+from .factors import ref_sat_var_proxy
 
+
+_log = logging.getLogger(__name__)
 
 _FFRT_P0 = 0.001        # Teunissen FFRT target failure rate (0.1%)
 _FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
@@ -207,13 +210,8 @@ class AmbiguityResolver:
             members = sorted(by_group[group])
             if len(members) < 2:
                 continue
-            # Variance-based: σ² ∝ snr_var_scale(snr) / sin²(el)
-            def var_proxy(k):
-                el_rad = elevations.get(k[0], 0.0)
-                sin_el = max(np.sin(el_rad), 0.1)
-                s = snr_map.get(k[0], 0.0)
-                return _snr_var_scale(s) / (sin_el ** 2)
-            ref = min(members, key=var_proxy)
+            ref = min(members, key=lambda k: ref_sat_var_proxy(
+                elevations.get(k[0], 0.0), snr_map.get(k[0], 0.0)))
             for key in members:
                 if key != ref:
                     pairs.append((ref, key))
@@ -435,7 +433,8 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
             visible_sat_freqs=visible_sat_freqs,
             seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
             sat_residuals=sat_residuals)
-    except Exception:
+    except Exception as ex:
+        _log.warning("run_ar failed: %s", ex)
         return 0, None
 
     if n_fixed <= 0 or fixed_pos is None:
