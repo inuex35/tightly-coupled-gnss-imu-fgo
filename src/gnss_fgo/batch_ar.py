@@ -279,18 +279,24 @@ def _next_drop(keep, Q, res=None, sats=None, min_pairs=4):
     return int(mask[np.lexsort((q_diag[mask], r_keep[mask]))[-1]])
 
 
-def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None):
+def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None,
+                       skip_full=False, max_drops=8):
     """Full LAMBDA, falling back to Partial AR with dimension-adaptive FFRT."""
     keep = np.arange(len(a))
+    drops = 0
+    if skip_full and len(keep) > min_pairs:
+        keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
+        drops += 1
     while len(keep) >= min_pairs:
         best, _, s, info = _solve_one(a[keep], Q[np.ix_(keep, keep)])
         if info == 0:
             ratio = float(s[1] / max(s[0], 1e-12))
             if ratio >= ffrt_ratio_threshold(len(keep)):
                 return keep, best, ratio
-        if len(keep) == min_pairs:
+        if len(keep) == min_pairs or drops >= max_drops:
             break
         keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
+        drops += 1
     return None, None, 0.0
 
 
@@ -331,7 +337,7 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
             retry.append((i, p[2], p[3], res_vec, sat_vec))
 
     if retry:
-        tasks = [(a, Q, min_pairs, r_v, s_v) for _, a, Q, r_v, s_v in retry]
+        tasks = [(a, Q, min_pairs, r_v, s_v, True) for _, a, Q, r_v, s_v in retry]
         w = workers or os.cpu_count() or 1
         if w <= 1 or len(tasks) < _MIN_PARALLEL:
             par_out = _solve_partial_chunk(tasks)

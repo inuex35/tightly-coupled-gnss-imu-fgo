@@ -18,6 +18,7 @@ from .utils import (
     enu_frame,
     estimate_stationary_bias,
     euler_to_R_body2enu,
+    huber_noise,
     make_imu_params,
 )
 
@@ -136,7 +137,7 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     params = gtsam.ISAM2Params()
     params.setFactorization("QR")
     params.setRelinearizeThreshold(0.01)
-    params.relinearizeSkip = 1
+    params.relinearizeSkip = 3
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
     tc.tc_time = 0.0
     tc.smoother_node_idx = 0
@@ -195,6 +196,12 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         if not estimate.exists(tc.Pose(key_idx - 1)):
             info['prev_pose_missing'] = key_idx - 1
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
+        if tc._pending_hold_factors:
+            hold_noise = huber_noise(_tc_ar._SIGMA_HOLD_CYC)
+            for kt, kr, b_val in tc._pending_hold_factors:
+                if estimate.exists(kt) and estimate.exists(kr):
+                    graph.add(gtsam.BetweenFactorDouble(kt, kr, b_val, hold_noise))
+            tc._pending_hold_factors.clear()
 
         pose_prev = estimate.atPose3(tc.Pose(key_idx - 1))
         vel_prev = estimate.atVector(tc.Vel(key_idx - 1))
@@ -328,6 +335,7 @@ class ImuGnssTc:
         self.smoother_node_idx = 0
 
         self._sat_states = SatStateMap()
+        self._pending_hold_factors = []
 
         self.isam2 = None
         self.imu_params = None
