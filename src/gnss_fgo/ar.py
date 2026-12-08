@@ -77,16 +77,10 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
         jm = isam2.jointMarginalCovariance(kv)
     except (RuntimeError, IndexError):
         return None
-    m = len(keys)
-    cov = np.empty((m, m))
-    cross = np.empty((3, m))
-    for i, a in enumerate(keys):
-        ka = key_of[a]
-        for j, b in enumerate(keys):
-            cov[i, j] = jm.at(ka, key_of[b])[0, 0]
-        cross[:, i] = jm.at(key_pose, ka)[3:6, 0]
+    M = jm.fullMatrix()
+    cov = np.array(M[6:, 6:], dtype=float, copy=True)
     # GTSAM Pose3 tangent translation is body-local; rotate to ENU to match R_enu2ecef.
-    cross = est.atPose3(key_pose).rotation().matrix() @ cross
+    cross = est.atPose3(key_pose).rotation().matrix() @ M[3:6, 6:]
 
     if not (np.all(np.isfinite(cov)) and np.all(np.isfinite(cross))):
         return None
@@ -382,6 +376,12 @@ def _hold_fixed_dd(tc, amb_dict, res):
         return
     key_of = dict(sorted_amb_items(amb_dict))
     est = tc.isam2.calculateEstimate()
+    if hasattr(tc, "_pending_hold_factors"):
+        for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
+            kr, kt = key_of.get(ref), key_of.get(tgt)
+            if kr is not None and kt is not None and est.exists(kr) and est.exists(kt):
+                tc._pending_hold_factors.append((kt, kr, float(round(b_val))))
+        return
     hold_graph = gtsam.NonlinearFactorGraph()
     noise = huber_noise(_SIGMA_HOLD_CYC)
     for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
