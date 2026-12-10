@@ -51,9 +51,13 @@ def _record_marginal_stds(tc, new_est, key_idx, info):
     info['mount_rpy_deg'] = np.rad2deg(
         new_est.atRot3(tc.Mount(key_idx)).rpy())
     try:
-        pcov = np.diag(tc.isam2.marginalCovariance(tc.Pose(key_idx)))
-        info['pose_rot_std_deg'] = np.rad2deg(np.sqrt(np.maximum(pcov[:3], 0.0)))
-        info['pose_pos_std'] = np.sqrt(np.maximum(pcov[3:], 0.0))
+        pcov_mat = tc.isam2.marginalCovariance(tc.Pose(key_idx))
+        R_b2w = new_est.atPose3(tc.Pose(key_idx)).rotation().matrix()
+        rot_cov_w = R_b2w @ pcov_mat[:3, :3] @ R_b2w.T
+        info['pose_rot_std_deg'] = np.rad2deg(
+            np.sqrt(np.maximum(np.diag(rot_cov_w), 0.0)))
+        info['pose_pos_std'] = np.sqrt(
+            np.maximum(np.diag(pcov_mat[3:, 3:]), 0.0))
         vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
         info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
         bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
@@ -124,6 +128,16 @@ def _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef):
     return pose0, bias0
 
 
+def _pose0_world_prior_noise(pose0, rot_sigma, yaw_sigma=np.pi, pos_sigma=1e4):
+    """Build Pose(0) noise model with tilt/yaw sigmas defined in the world ENU frame."""
+    R0 = pose0.rotation().matrix()
+    cov_rot_body = R0.T @ np.diag([rot_sigma ** 2, rot_sigma ** 2, yaw_sigma ** 2]) @ R0
+    cov_rot_body = 0.5 * (cov_rot_body + cov_rot_body.T)
+    cov_pose0 = np.diag([0.0, 0.0, 0.0, pos_sigma ** 2, pos_sigma ** 2, pos_sigma ** 2])
+    cov_pose0[:3, :3] = cov_rot_body
+    return gtsam.noiseModel.Gaussian.Covariance(cov_pose0)
+
+
 def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     """Initialize FixedLagSmoother and add epoch-0 priors for Pose(0), Vel(0), Bias(0)."""
     pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef)
@@ -137,7 +151,7 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     params = gtsam.ISAM2Params()
     params.setFactorization("QR")
     params.setRelinearizeThreshold(0.01)
-    params.relinearizeSkip = 3
+    params.relinearizeSkip = 1
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
     tc.tc_time = 0.0
     tc.smoother_node_idx = 0
@@ -146,9 +160,7 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     values.insert(tc.Vel(0), np.zeros(3))
     values.insert(tc.Bias(0), bias0)
     rot_sigma = np.deg2rad(2.0)
-    graph.addPriorPose3(tc.Pose(0), pose0,
-                        gtsam.noiseModel.Diagonal.Sigmas(
-                            np.array([rot_sigma, rot_sigma, np.pi, 1e4, 1e4, 1e4])))
+    graph.addPriorPose3(tc.Pose(0), pose0, _pose0_world_prior_noise(pose0, rot_sigma))
     graph.addPriorVector(tc.Vel(0), np.zeros(3),
                          gtsam.noiseModel.Isotropic.Sigma(3, 1.0))
     # Accel bias starts at 0 (gravity/tilt unseparated at rest); combine ADIS16505-2
