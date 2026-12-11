@@ -10,7 +10,7 @@ from ._extra_factors import (
     DoubleDifferenceCarrierPhaseIfbFactorArm,
     DoubleDifferencePseudorangeIfbFactorArm,
 )
-from ._extra_factors import SingleDifferenceDopplerFactorArm
+from gtsam import SingleDifferenceDopplerFactorArm
 from .utils import GLO_PR_EFACT, cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────

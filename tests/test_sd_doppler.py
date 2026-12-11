@@ -1,13 +1,13 @@
-"""Unit tests for local C++ SingleDifferenceDopplerFactor / Arm."""
+"""Unit tests for upstream gtsam SingleDifferenceDopplerFactor / Arm."""
 
 import gtsam
 import numpy as np
-
-from factor_check import check_factor_jacobians
-from gnss_fgo._extra_factors import (
+from gtsam import (
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
 )
+
+from factor_check import check_factor_jacobians
 
 SAT_POS_TARGET = np.array([15524471.18, -6304441.44, 20851474.88])
 SAT_POS_REF = np.array([-5824269.46, -22935011.27, -12195522.22])
@@ -111,8 +111,9 @@ def test_arm_ecef_and_nav_jacobians():
     check_factor_jacobians(arm_nav, v, atol=1e-5)
 
 
-def test_graph_optimization_and_default_args():
-    # Verify optional trailing arguments and LM graph optimization work.
+def test_graph_optimization():
+    # Verify LM graph optimization works with upstream GTSAM factors.
+    model = gtsam.noiseModel.Unit.Create(1)
     graph = gtsam.NonlinearFactorGraph()
     sats = [
         (SAT_POS_TARGET, SAT_VEL_TARGET, -1500.0, LAMBDA_L1),
@@ -124,7 +125,7 @@ def test_graph_optimization_and_default_args():
     for tgt_p, tgt_v, tgt_d, tgt_lam in sats[1:]:
         graph.add(SingleDifferenceDopplerFactor(
             0, tgt_d, ref_d, tgt_lam, ref_lam,
-            tgt_p, tgt_v, ref_p, ref_v, RECEIVER_POS,
+            tgt_p, tgt_v, ref_p, ref_v, RECEIVER_POS, model, 0.0, 0.0,
         ))
     init = gtsam.Values()
     init.insert(0, np.zeros(3))

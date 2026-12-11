@@ -14,7 +14,7 @@ from ._extra_factors import (
     DoubleDifferencePseudorangeIfbFactor,
     DoubleDifferencePseudorangeIfbFactorArm,
 )
-from ._extra_factors import SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm
+from gtsam import SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
     D_SATPOS, D_SATVEL, D_SNR, EPOCH, GLO_ARC_REF, GLO_ARC_TGT, GLO_CP_BR,
