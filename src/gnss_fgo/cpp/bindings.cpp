@@ -3,7 +3,6 @@
 #include <pybind11/stl.h>
 
 #include "gnss_fgo/cpp/dd_ifb_factors.hpp"
-#include "gnss_fgo/cpp/sd_doppler_factor.hpp"
 
 namespace py = pybind11;
 
@@ -12,85 +11,6 @@ PYBIND11_MODULE(_extra_factors, m) {
 
   const gtsam::SharedNoiseModel defaultNoise =
       gtsam::noiseModel::Unit::Create(1);
-
-  py::class_<gnss_fgo::SingleDifferenceDopplerFactor, gtsam::NoiseModelFactor,
-             std::shared_ptr<gnss_fgo::SingleDifferenceDopplerFactor>>(
-      m, "SingleDifferenceDopplerFactor")
-      .def(py::init<gtsam::Key, double, double, double, double,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::SharedNoiseModel&,
-                    double, double>(),
-           py::arg("velocityKey"), py::arg("measuredDopplerTarget"),
-           py::arg("measuredDopplerRef"), py::arg("wavelengthTarget"),
-           py::arg("wavelengthRef"), py::arg("satellitePosTarget"),
-           py::arg("satelliteVelTarget"), py::arg("satellitePosRef"),
-           py::arg("satelliteVelRef"), py::arg("receiverPosition"),
-           py::arg("model") = defaultNoise,
-           py::arg("satelliteClkDriftTarget") = 0.0,
-           py::arg("satelliteClkDriftRef") = 0.0)
-      .def("offset", &gnss_fgo::SingleDifferenceDopplerFactor::offset)
-      .def("velocityCoefficient",
-           &gnss_fgo::SingleDifferenceDopplerFactor::velocityCoefficient)
-      .def("equals", &gnss_fgo::SingleDifferenceDopplerFactor::equals,
-           py::arg("expected"), py::arg("tol") = 1e-9)
-      .def(
-          "evaluateError",
-          [](const gnss_fgo::SingleDifferenceDopplerFactor& self,
-             const gtsam::Vector3& velocity) {
-            return self.evaluateError(velocity, nullptr);
-          },
-          py::arg("velocity"));
-
-  py::class_<gnss_fgo::SingleDifferenceDopplerFactorArm,
-             gtsam::NoiseModelFactor,
-             std::shared_ptr<gnss_fgo::SingleDifferenceDopplerFactorArm>>(
-      m, "SingleDifferenceDopplerFactorArm")
-      .def(py::init<gtsam::Key, gtsam::Key, double, double, double, double,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::SharedNoiseModel&,
-                    double, double>(),
-           py::arg("poseKey"), py::arg("velocityKey"),
-           py::arg("measuredDopplerTarget"), py::arg("measuredDopplerRef"),
-           py::arg("wavelengthTarget"), py::arg("wavelengthRef"),
-           py::arg("satellitePosTarget"), py::arg("satelliteVelTarget"),
-           py::arg("satellitePosRef"), py::arg("satelliteVelRef"),
-           py::arg("receiverPosition"), py::arg("leverArm"),
-           py::arg("angularVelocity"), py::arg("model") = defaultNoise,
-           py::arg("satelliteClkDriftTarget") = 0.0,
-           py::arg("satelliteClkDriftRef") = 0.0)
-      .def(py::init<gtsam::Key, gtsam::Key, double, double, double, double,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Point3&, const gtsam::Point3&,
-                    const gtsam::Pose3&, const gtsam::Point3&,
-                    const gtsam::SharedNoiseModel&, double, double>(),
-           py::arg("poseKey"), py::arg("velocityKey"),
-           py::arg("measuredDopplerTarget"), py::arg("measuredDopplerRef"),
-           py::arg("wavelengthTarget"), py::arg("wavelengthRef"),
-           py::arg("satellitePosTarget"), py::arg("satelliteVelTarget"),
-           py::arg("satellitePosRef"), py::arg("satelliteVelRef"),
-           py::arg("receiverPosition"), py::arg("leverArm"),
-           py::arg("ecef_T_nav"), py::arg("angularVelocity"),
-           py::arg("model") = defaultNoise,
-           py::arg("satelliteClkDriftTarget") = 0.0,
-           py::arg("satelliteClkDriftRef") = 0.0)
-      .def("offset", &gnss_fgo::SingleDifferenceDopplerFactorArm::offset)
-      .def("velocityCoefficient",
-           &gnss_fgo::SingleDifferenceDopplerFactorArm::velocityCoefficient)
-      .def("leverArm", &gnss_fgo::SingleDifferenceDopplerFactorArm::leverArm)
-      .def("ecefTnav", &gnss_fgo::SingleDifferenceDopplerFactorArm::ecefTnav)
-      .def("equals", &gnss_fgo::SingleDifferenceDopplerFactorArm::equals,
-           py::arg("expected"), py::arg("tol") = 1e-9)
-      .def(
-          "evaluateError",
-          [](const gnss_fgo::SingleDifferenceDopplerFactorArm& self,
-             const gtsam::Pose3& pose, const gtsam::Vector3& velocity) {
-            return self.evaluateError(pose, velocity, nullptr, nullptr);
-          },
-          py::arg("pose"), py::arg("velocity"));
 
   py::class_<
       gnss_fgo::DoubleDifferenceCarrierPhaseIfbFactor,
