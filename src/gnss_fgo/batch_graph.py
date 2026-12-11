@@ -14,7 +14,12 @@ from ._extra_factors import (
     DoubleDifferencePseudorangeIfbFactor,
     DoubleDifferencePseudorangeIfbFactorArm,
 )
-from ._extra_factors import SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm
+from gtsam import (
+    DopplerMeasurement,
+    SingleDifferenceDopplerFactor,
+    SingleDifferenceDopplerFactorArm,
+    SingleDifferenceDopplerMeasurement,
+)
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
     D_SATPOS, D_SATVEL, D_SNR, EPOCH, GLO_ARC_REF, GLO_ARC_TGT, GLO_CP_BR,
@@ -45,8 +50,8 @@ def sat_points(r):
             gtsam.Point3(*r[SAT_BR]), gtsam.Point3(*r[SAT_BT]))
 
 
-def _iter_sd_doppler(dop, n_ep, dop_sigma0):
-    """Yield (k, tgt_row, ref_row, sd_sigma) for each non-ref SD Doppler pair."""
+def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
+    """Yield (k, [SingleDifferenceDopplerMeasurement, ...]) per epoch."""
     starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
     for k in range(n_ep):
         d = dop[starts[k]:starts[k + 1]]
@@ -55,9 +60,22 @@ def _iter_sd_doppler(dop, n_ep, dop_sigma0):
         sigmas = [sd_doppler_sat_sigma(dop_sigma0, t[D_SNR]) for t in d]
         ir = int(np.argmin(sigmas))
         ref, s_ref = d[ir], sigmas[ir]
-        for j, (t, s_t) in enumerate(zip(d, sigmas)):
-            if j != ir:
-                yield k, t, ref, float(np.hypot(s_t, s_ref))
+        rr = pos_fn(k)
+        ref_meas = DopplerMeasurement(
+            ref[D_HZ], ref[D_LAM],
+            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
+            rr, 0.0, float(s_ref))
+        meas = [
+            SingleDifferenceDopplerMeasurement(
+                DopplerMeasurement(
+                    t[D_HZ], t[D_LAM],
+                    gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
+                    rr, 0.0, float(s_t)),
+                ref_meas)
+            for j, (t, s_t) in enumerate(zip(d, sigmas))
+            if j != ir
+        ]
+        yield k, meas
 
 GNSS_DIMS = {"x": 3, "v": 3, "n": 1, "l": 1, "g": 1, "c": 1}
 
@@ -166,12 +184,10 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=No
                 r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT], r[GLO_CP_BT],
                 sr, st, sbr, sbt, base, r[GLO_LAM_REF], r[GLO_LAM_TGT], r[GLO_DCH],
                 huber_noise(cfg.sig_cp * w, HUBER_K)))
-    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.tc.dop_sigma0):
-        graph.add(SingleDifferenceDopplerFactor(
-            V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
-            gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-            pos0_pt, huber_noise(sig, _HUBER_DOP), 0.0, 0.0))
+    dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
+    for k, meas_k in _iter_sd_doppler_epochs(
+            dop, n_ep, cfg.tc.dop_sigma0, lambda _: pos0_pt):
+        graph.add(SingleDifferenceDopplerFactor(V(k), meas_k, dop_robust))
     return graph, init
 
 
@@ -279,7 +295,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     return graph, init, ecef_T_nav, omega
 
 
-def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_noise):
+def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_robust=None):
     """Clone TC backbone and append GNSS PR/CP/GLO/Doppler factors."""
     rows, dop, tow, rb = meas["rows"], meas["dop"], meas["tow"], meas["rb"]
     n_ep = len(tow)
@@ -316,15 +332,13 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
                 sr, st, sbr, sbt, base, r[GLO_LAM_REF], r[GLO_LAM_TGT], r[GLO_DCH],
                 lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
 
-    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.tc.dop_sigma0):
+    for k, meas_k in _iter_sd_doppler_epochs(
+            dop, n_ep, cfg.tc.dop_sigma0, lambda k: gtsam.Point3(*ant_ecef[k])):
         idx["dop"].append(graph.size())
         idx["dop_k"].append(k)
         graph.add(SingleDifferenceDopplerFactorArm(
-            X(k), V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
-            gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-            gtsam.Point3(*ant_ecef[k]), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
-            dop_noise(sig), 0.0, 0.0))
+            X(k), V(k), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
+            meas_k, dop_robust))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
     return graph, idx
 
@@ -353,8 +367,9 @@ def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
     for step_i, mu in enumerate(sched):
         c_eff = _GNC_C * float(np.sqrt(mu))
         noise_fn = lambda s, c=c_eff: geman_mcclure_noise(s, c)
+        dop_robust = gtsam.noiseModel.mEstimator.GemanMcClure.Create(c_eff)
         graph, idx = attach_tc_gnss(
-            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, noise_fn, noise_fn)
+            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, noise_fn, dop_robust)
         if step_i == 0:
             log(f"TC graph: {n_ep} keyframes, {graph.size()} factors, {cur.size()} variables "
                 f"({time.perf_counter() - t0:.1f}s)")
@@ -382,7 +397,16 @@ def residuals(graph, values, idx):
                 continue
             out[j] = f.unwhitenedError(values)[0]
         return out
-    return res(idx["pr"]), res(idx["cp"]), res(idx["dop"])
+    dop_parts = []
+    for i, k in zip(idx["dop"], idx["dop_k"]):
+        f = graph.at(int(i))
+        if f is None:
+            continue
+        dop_parts.append(np.asarray(
+            f.evaluateError(values.atPose3(X(int(k))), values.atVector(V(int(k)))),
+            dtype=float))
+    dop_res = np.concatenate(dop_parts) if dop_parts else np.empty(0, dtype=float)
+    return res(idx["pr"]), res(idx["cp"]), dop_res
 
 
 # ── Whole-run LM solver ───────────────────────────────────────────────

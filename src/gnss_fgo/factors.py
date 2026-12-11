@@ -10,8 +10,12 @@ from ._extra_factors import (
     DoubleDifferenceCarrierPhaseIfbFactorArm,
     DoubleDifferencePseudorangeIfbFactorArm,
 )
-from ._extra_factors import SingleDifferenceDopplerFactorArm
-from .utils import cauchy_noise, get_wavelengths
+from gtsam import (
+    DopplerMeasurement,
+    SingleDifferenceDopplerFactorArm,
+    SingleDifferenceDopplerMeasurement,
+)
+from .utils import CAUCHY_K, cauchy_noise, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
 
@@ -430,20 +434,25 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
     key_idx = int(key_idx)
     lever = np.asarray(tc.lever_arm_tc, dtype=float)
     rr = np.asarray(pred_ecef, dtype=float)
-    n = 0
-    for row, sig in zip(rows, sigmas):
-        if row is ref:
-            continue
-        graph.add(SingleDifferenceDopplerFactorArm(
-            tc.Pose(key_idx), tc.Vel(key_idx),
-            row[3], ref[3],
-            row[4], ref[4],
-            np.asarray(row[1], dtype=float), np.asarray(row[2], dtype=float),
-            np.asarray(ref[1], dtype=float), np.asarray(ref[2], dtype=float),
-            rr, lever, tc.ecef_T_nav, omega,
-            cauchy_noise(np.hypot(sig, sigma_ref)), 0.0, 0.0))
-        n += 1
-    info['doppler_sd_n'] = n
+    ref_meas = DopplerMeasurement(
+        ref[3], ref[4],
+        np.asarray(ref[1], dtype=float), np.asarray(ref[2], dtype=float),
+        rr, 0.0, float(sigma_ref))
+    meas = [
+        SingleDifferenceDopplerMeasurement(
+            DopplerMeasurement(
+                row[3], row[4],
+                np.asarray(row[1], dtype=float), np.asarray(row[2], dtype=float),
+                rr, 0.0, float(sig)),
+            ref_meas)
+        for row, sig in zip(rows, sigmas)
+        if row is not ref
+    ]
+    robust = gtsam.noiseModel.mEstimator.Cauchy.Create(CAUCHY_K)
+    graph.add(SingleDifferenceDopplerFactorArm(
+        tc.Pose(key_idx), tc.Vel(key_idx),
+        lever, tc.ecef_T_nav, omega, meas, robust))
+    info['doppler_sd_n'] = len(meas)
     info['doppler_sd_ref'] = int(ref[0])
 
 

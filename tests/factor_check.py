@@ -65,8 +65,10 @@ def _unwhiten_sigmas(factor):
 
 
 def jacobian_errors(factor, values, eps=1e-3):
-    """Max |analytic - numeric| per variable, on the unwhitened error."""
-    sig = _unwhiten_sigmas(factor)
+    """Max |analytic - numeric| per variable (unwhitened for NoiseModelFactor,
+    whitened via linearize().jacobian() for general NonlinearFactor)."""
+    has_noise_model = hasattr(factor, "noiseModel") and hasattr(factor, "unwhitenedError")
+    sig = _unwhiten_sigmas(factor) if has_noise_model else None
     A, _ = factor.linearize(values).jacobian()
     keys = list(factor.keys())
     errs = {}
@@ -74,14 +76,19 @@ def jacobian_errors(factor, values, eps=1e-3):
     for key in keys:
         val = _get(values, key)
         d = _dim(val)
-        J_ana = A[:, col:col + d] * sig[:, None]
+        J_ana = A[:, col:col + d] * sig[:, None] if sig is not None else A[:, col:col + d]
         J_num = np.zeros_like(J_ana)
         for i in range(d):
             step = np.zeros(d); step[i] = eps
             vp = _replace(values, key, _perturb(val, step))
             vm = _replace(values, key, _perturb(val, -step))
-            J_num[:, i] = (factor.unwhitenedError(vp)
-                           - factor.unwhitenedError(vm)) / (2 * eps)
+            if has_noise_model:
+                J_num[:, i] = (factor.unwhitenedError(vp)
+                               - factor.unwhitenedError(vm)) / (2 * eps)
+            else:
+                _, bp = factor.linearize(vp).jacobian()
+                _, bm = factor.linearize(vm).jacobian()
+                J_num[:, i] = (bm - bp) / (2 * eps)
         errs[key] = float(np.abs(J_ana - J_num).max())
         col += d
     return errs
