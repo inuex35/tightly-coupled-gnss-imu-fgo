@@ -37,13 +37,11 @@ class ArProblem:
     cov: np.ndarray
     cross: np.ndarray
     elevations: dict = field(default_factory=dict)
-    residuals: dict = field(default_factory=dict)
     snr: dict = field(default_factory=dict)
 
 
 def build_problem(tc, sat_list, amb_dict, key_pose,
-                  el=None, snr=None, visible_sat_freqs=None, seeded_sat_freqs=None,
-                  sat_residuals=None):
+                  el=None, snr=None, visible_sat_freqs=None, seeded_sat_freqs=None):
     """Assemble ArProblem from live smoother variables, or None if unposed."""
     smoother = tc.isam2
     if smoother is None:
@@ -103,8 +101,7 @@ def build_problem(tc, sat_list, amb_dict, key_pose,
         snr_dict = {}
 
     return ArProblem(keys=keys, values=values, cov=cov, cross=cross,
-                     elevations=elev, residuals=dict(sat_residuals or {}),
-                     snr=snr_dict)
+                     elevations=elev, snr=snr_dict)
 
 
 def fixed_state(tc, problem, result):
@@ -218,7 +215,7 @@ class AmbiguityResolver:
         return pairs
 
     def resolve(self, float_values, covariance, keys, elevations,
-                allow_partial=False, residuals=None, snr=None):
+                allow_partial=False, snr=None):
         """Fix the ambiguities."""
         keys = list(keys)
         snr_dict = snr or {}
@@ -248,12 +245,7 @@ class AmbiguityResolver:
         if nfix <= 0:
             return result
         if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = None
-            if allow_partial:
-                if residuals:
-                    par = self._partial_by_residual(y, Q, pairs, residuals)
-                if par is None:
-                    par = self._partial(y, Q, pairs)
+            par = self._partial(y, Q, pairs) if allow_partial else None
             if par is None:
                 return result
             (dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k) = par
@@ -277,51 +269,6 @@ class AmbiguityResolver:
             fixed.setdefault(ref, float_values[ref])
             fixed[tgt] = fixed[ref] - float(bvec[row])
         return fixed
-
-    def _partial_by_residual(self, y, Q, pairs, residuals):
-        """Partial AR by dropping highest-residual satellites first."""
-        tgt_sats = sorted({tgt[0] for _, tgt in pairs})
-        if not any(residuals.get(s, 0.0) > 0.0 for s in tgt_sats):
-            return None
-        q_diag = np.diag(Q)
-        sat_order = sorted(
-            tgt_sats,
-            key=lambda s: (
-                float(residuals.get(s, 0.0)),
-                float(max(q_diag[i] for i, (_, tgt) in enumerate(pairs) if tgt[0] == s)),
-            ),
-            reverse=True,
-        )
-        dropped = set()
-        for sat in sat_order:
-            dropped.add(sat)
-            keep_idx = [i for i, (_, tgt) in enumerate(pairs) if tgt[0] not in dropped]
-            if (len(keep_idx) < self.min_fix or
-                    len({s for i in keep_idx for p in pairs[i] for s in (p[0],)}) < self.min_sats):
-                return None
-            y_sub, Q_sub = y[keep_idx], Q[np.ix_(keep_idx, keep_idx)]
-            _, d_sub, _ = reduction(*ldldecom(Q_sub))
-            if sr_boost(d_sub) < self.par_p0:
-                continue
-            candidates, sq, nfix, _ = mlambda(y_sub, Q_sub)
-            if nfix <= 0 or len(sq) < 2:
-                continue
-            s0 = 0.0 if sq[0] <= 1e-12 * max(sq[1], 1.0) else float(sq[0])
-            s1 = float(sq[1])
-            nb = len(keep_idx)
-            thres = self.ratio_threshold(nb)
-            if s0 == 0.0 or s1 / s0 >= thres:
-                dd_fixed_vec = y.copy()
-                dd_fixed_vec[keep_idx] = candidates[:, 0]
-                drop_idx = [i for i in range(len(pairs)) if i not in set(keep_idx)]
-                if drop_idx:
-                    try:
-                        gain = np.linalg.solve(Q_sub.T, Q[np.ix_(drop_idx, keep_idx)].T).T
-                        dd_fixed_vec[drop_idx] = y[drop_idx] - gain @ (y_sub - candidates[:, 0])
-                    except np.linalg.LinAlgError:
-                        pass
-                return dd_fixed_vec, nb, s0, s1, thres, len(drop_idx)
-        return None
 
     def _partial(self, y, Q, pairs):
         """Partial AR: decorrelate, drop weakest until sr >= par_p0, then conditional-update."""
@@ -393,14 +340,12 @@ def _hold_fixed_dd(tc, amb_dict, res):
 
 
 def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
-             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False,
-             sat_residuals=None):
+             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False):
     """Run LAMBDA over the smoother's joint marginals. Returns (n_fixed, fixed_pos)."""
     problem = build_problem(
         tc, sat_list, amb_dict, key_pose,
         el=el, snr=snr, visible_sat_freqs=visible_sat_freqs,
-        seeded_sat_freqs=seeded_sat_freqs,
-        sat_residuals=sat_residuals)
+        seeded_sat_freqs=seeded_sat_freqs)
     if problem is None:
         return 0, None
     resolver = AmbiguityResolver(
@@ -410,7 +355,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
         thresar_max=_FFRT_MAX_RATIO)
     res = resolver.resolve(problem.values, problem.cov, problem.keys,
                            problem.elevations, allow_partial=allow_partial,
-                           residuals=problem.residuals, snr=problem.snr)
+                           snr=problem.snr)
     if res.nb <= 0:
         return 0, None
     fixed_pos = fixed_state(tc, problem, res)
@@ -420,8 +365,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
 
 
 def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
-           visible_sat_freqs=None, seeded_sat_freqs=None,
-           sat_residuals=None):
+           visible_sat_freqs=None, seeded_sat_freqs=None):
     """Run LAMBDA AR (full fix, then partial-AR fallback). Returns (n_fixed, fixed_pos)."""
     if tc.nav.armode == 0:
         return 0, None
@@ -431,8 +375,7 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
         n_fixed, fixed_pos = _resolve(
             tc, sat_list, amb_dict, key_pose, el=el, snr=snr,
             visible_sat_freqs=visible_sat_freqs,
-            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True,
-            sat_residuals=sat_residuals)
+            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True)
     except Exception as ex:
         _log.warning("run_ar failed: %s", ex)
         return 0, None
