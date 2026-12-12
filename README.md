@@ -41,16 +41,16 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 ![nagoya_defaults](docs/nagoya_defaults.png)
 
-### Batch (`examples/run_batch_tc.py`) — offline whole-run MAP smoothing
+### Batch (`examples/run_batch_tc.py`) — offline whole-run MAP smoothing (GNC-GM)
 
 | run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
 |-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.16 m | 0.039 m | 0.10 m  | 64.6 % | 97.4 % |  0.82 m |
-| tokyo run2  |  9151 ep  |  0.17 m | 0.033 m | 0.07 m  | 66.3 % | 97.8 % |  1.22 m |
-| tokyo run3  | 15301 ep  |  0.12 m | 0.032 m | 0.06 m  | 70.8 % | 99.5 % |  2.10 m |
-| nagoya run1 |  7651 ep  |  0.39 m | 0.122 m | 0.13 m  | 61.3 % | 96.7 % |  5.50 m |
-| nagoya run2 |  9451 ep  |  0.82 m | 0.197 m | 0.72 m  | 62.4 % | 62.9 % |  2.42 m |
-| nagoya run3 |  5201 ep  |  0.23 m | 0.110 m | 0.21 m  | 64.8 % | 92.3 % |  0.92 m |
+| tokyo run1  | 11951 ep  |  0.15 m | 0.039 m | 0.12 m  | 70.9 % | 98.6 % |  0.79 m |
+| tokyo run2  |  9151 ep  |  0.16 m | 0.033 m | 0.09 m  | 69.4 % | 97.6 % |  1.21 m |
+| tokyo run3  | 15301 ep  |  0.11 m | 0.031 m | 0.06 m  | 76.6 % | 99.4 % |  1.85 m |
+| nagoya run1 |  7651 ep  |  0.37 m | 0.121 m | 0.13 m  | 72.3 % | 97.8 % |  5.28 m |
+| nagoya run2 |  9451 ep  |  0.81 m | 0.187 m | 0.61 m  | 59.8 % | 63.5 % |  2.36 m |
+| nagoya run3 |  5201 ep  |  0.82 m | 0.116 m | 0.16 m  | 61.0 % | 81.9 % |  2.30 m |
 
 ![tokyo_batch](docs/tokyo_batch.png)
 
@@ -100,8 +100,8 @@ Flat module layout under `src/gnss_fgo/`:
 | `slip.py` | `SatStateMap` and cycle-slip detection (LLI, geometry-free, Doppler-phase) |
 | `ar.py` | LAMBDA + partial AR with dimension-adaptive FFRT and full-AR fix-and-hold |
 | `config.py` | `TcConfig` and `BatchConfig` |
-| `utils.py` | geometry, IMU params/preintegration, signal auto-detection, Huber / Cauchy robust noise |
-| `batch.py`, `batch_ar.py`, `batch_graph.py`, `batch_preparation.py` | offline whole-run batch TC pipeline, front-end prep, and global AR |
+| `utils.py` | geometry, IMU params/preintegration, signal auto-detection, Huber / Cauchy / Geman-McClure robust noise |
+| `batch.py`, `batch_ar.py`, `batch_graph.py`, `batch_preparation.py` | offline whole-run batch TC pipeline (GNC-GM), front-end prep, and global AR |
 
 ## Configuration
 
