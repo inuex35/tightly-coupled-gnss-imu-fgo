@@ -15,8 +15,8 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev
-          pip install pytest scikit-build-core setuptools ninja gtsam-develop
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev libeigen3-dev
+          pip install pytest scikit-build-core pybind11 setuptools ninja gtsam-develop
           pip install --no-build-isolation -e .
       - name: Lint (pyflakes)
         run: |
