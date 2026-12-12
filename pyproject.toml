@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "gnss-fgo"
-version = "1.0.0"
+version = "1.1.0"
 description = "Tightly coupled GNSS RTK + IMU on GTSAM factor graphs"
 readme = "README.md"
 license = { file = "LICENSE" }
