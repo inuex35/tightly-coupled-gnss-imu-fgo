@@ -387,7 +387,13 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
     return accepted, sources, passed, stats
 
 
-def validate_fix(rows, accepted, cp_res, n_ep, cfg):
+_FIX_RES = 0.05       # [m] max per-epoch CP residual for FIX validation
+_FIX_MIN_PAIRS = 4
+_FIX_MIN_SATS = 4
+
+
+def validate_fix(rows, accepted, cp_res, n_ep,
+                 fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS):
     """Per-epoch FIX validation of the fixed solution."""
     uf = ArcUnion(accepted)
     k = rows[:, EPOCH].astype(int)
@@ -403,6 +409,6 @@ def validate_fix(rows, accepted, cp_res, n_ep, cfg):
         sat_sets[ep].add(int(rows[i, SATNO_REF]))
         sat_sets[ep].add(int(rows[i, SATNO_TGT]))
     sats = np.fromiter((len(s) for s in sat_sets), dtype=int, count=n_ep)
-    enough = (n_res >= cfg.fix_min_pairs) & (sats >= cfg.fix_min_sats)
-    fix = enough & (worst <= cfg.fix_res)
+    enough = (n_res >= fix_min_pairs) & (sats >= fix_min_sats)
+    fix = enough & (worst <= fix_res)
     return fix, enough & ~fix, worst
