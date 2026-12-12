@@ -8,7 +8,6 @@ import numpy as np
 from cssrlib.core.mlambda import (
     estimILS,
     ldldecom,
-    mlambda,
     reduction,
     sr_boost,
 )
@@ -167,7 +166,6 @@ class AmbiguityResolver:
     min_fix = 12
     min_sats = 5
     par_p0 = 0.995
-    par_trials = 8
 
     def __init__(self, thresar=3.0,
                  el_mask=0.0, thresar_min=0.0, thresar_max=0.0):
@@ -234,7 +232,11 @@ class AmbiguityResolver:
         y = D @ x
         Q = D @ np.asarray(covariance, dtype=float) @ D.T
 
-        candidates, sqnorms, nfix, _ = mlambda(y, Q)
+        L, d = ldldecom(Q)
+        L, d, Z = reduction(L, d)
+        iZt = np.round(np.linalg.inv(Z.T))
+        z = Z.T @ y
+        zfix, sqnorms = estimILS(L, d, z, 2)
         sqnorm_best = float(sqnorms[0]) if len(sqnorms) > 0 else 0.0
         sqnorm_second = float(sqnorms[1]) if len(sqnorms) > 1 else 0.0
         if sqnorm_best <= 1e-12 * max(sqnorm_second, 1.0):
@@ -242,10 +244,8 @@ class AmbiguityResolver:
         thres = self.ratio_threshold(len(pairs))
         result = ResolverResult(
             s0=sqnorm_best, s1=sqnorm_second, pairs=pairs, thres_used=thres)
-        if nfix <= 0:
-            return result
         if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = self._partial(y, Q, pairs) if allow_partial else None
+            par = self._partial(L, d, iZt, z, pairs) if allow_partial else None
             if par is None:
                 return result
             (dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k) = par
@@ -258,8 +258,8 @@ class AmbiguityResolver:
             return result
 
         result.nb = len(pairs)
-        result.dd_fixed = candidates[:, 0]
-        result.fixed = self._restore_sd(pairs, float_values, candidates[:, 0])
+        result.dd_fixed = iZt @ zfix[:, 0]
+        result.fixed = self._restore_sd(pairs, float_values, result.dd_fixed)
         return result
 
     @staticmethod
@@ -270,29 +270,22 @@ class AmbiguityResolver:
             fixed[tgt] = fixed[ref] - float(bvec[row])
         return fixed
 
-    def _partial(self, y, Q, pairs):
-        """Partial AR: decorrelate, drop weakest until sr >= par_p0, then conditional-update."""
-        n = len(y)
+    def _partial(self, L, d, iZt, z, pairs):
+        """Partial AR: drop weakest decorrelated components until sr >= par_p0, then conditional-update."""
+        n = len(z)
         if n <= self.min_fix:
             return None
-        # 1. Z-transform decorrelation
-        L, d = ldldecom(Q)
-        L, d, Z = reduction(L, d)
-        iZt = np.round(np.linalg.inv(Z.T))
-        z = Z.T @ y
         Qz = L.T @ np.diag(d) @ L
 
-        # 2. Drop lowest-precision decorrelated components until bootstrapped SR >= par_p0
+        # Drop lowest-precision decorrelated components until bootstrapped SR >= par_p0
         kmax = n - self.min_fix
         k = 1
         while k < kmax and sr_boost(d[k:]) < self.par_p0:
             k += 1
         if sr_boost(d[k:]) < self.par_p0:
             return None
-        # 3. Search upward for a subset passing the ratio test, then conditionally update dropped ones
-        for _ in range(self.par_trials):
-            if k > kmax:
-                return None
+        # Search for largest subset passing the ratio test, then conditionally update dropped ones
+        for k in range(k, kmax + 1):
             int_rows = np.all(iZt[:, :k] == 0.0, axis=1)
             fixed_sats = {
                 s for row, (ref, tgt) in enumerate(pairs)
@@ -309,7 +302,6 @@ class AmbiguityResolver:
                 zc = z[:k] - QP @ (z[k:] - zpar[:, 0])
                 dd_fixed_vec = iZt @ np.concatenate((zc, zpar[:, 0]))
                 return dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k
-            k += max(1, (kmax - k) // 4)
         return None
 
 
