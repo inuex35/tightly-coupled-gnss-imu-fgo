@@ -51,7 +51,11 @@ def _find_gtsam_lib(gtsam_pkg_dir: Path) -> tuple[Path, Path]:
         return gtsam_pkg_dir, direct
 
     found: list[tuple[Path, Path]] = []
-    for search_dir in [gtsam_pkg_dir, *sorted(gtsam_pkg_dir.parent.glob("gtsam*.libs"))]:
+    for search_dir in [
+        gtsam_pkg_dir,
+        gtsam_pkg_dir.parent.parent / "gtsam",
+        *sorted(gtsam_pkg_dir.parent.glob("gtsam*.libs")),
+    ]:
         if search_dir.is_dir():
             found += [(search_dir, m) for m in sorted(search_dir.glob("libgtsam*.so*"))]
     if not found:

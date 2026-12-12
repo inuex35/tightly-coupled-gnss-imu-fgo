@@ -5,7 +5,7 @@ import logging
 
 import gtsam
 import numpy as np
-from cssrlib.core.mlambda import (
+from ._cpp_accel import (
     estimILS,
     ldldecom,
     mlambda,

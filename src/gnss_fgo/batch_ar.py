@@ -6,7 +6,7 @@ import os
 import gtsam
 import numpy as np
 import scipy.sparse as sp
-from cssrlib.core.mlambda import mlambda
+from ._cpp_accel import mlambda
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
