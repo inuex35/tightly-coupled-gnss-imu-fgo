@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .utils import (
-    HUBER_K,
     IMU_ACCEL_BIAS_SIGMA,
     IMU_ACCEL_NOISE,
     IMU_GYRO_BIAS_SIGMA,
@@ -67,58 +66,35 @@ class TcConfig:
 _TC_DEFAULTS = TcConfig()
 
 
-def _env_field(envname: str, default, vec: bool = False, fallback: str | None = None):
-    """Dataclass field whose default is read from ``envname`` (or ``fallback``) at construction."""
+def _env_field(envname: str, default, vec: bool = False):
+    """Dataclass field whose default is read from ``envname`` at construction."""
     def _get():
-        name = envname if (envname in os.environ or fallback is None) else fallback
         if vec:
-            return env_vector(name, default)
+            return env_vector(envname, default)
         if isinstance(default, int):
-            return env_int(name, default)
+            return env_int(envname, default)
         if isinstance(default, float):
-            return env_float(name, default)
-        return os.environ.get(name, default)
+            return env_float(envname, default)
+        return os.environ.get(envname, default)
     return field(default_factory=_get)
 
 
 @dataclass
 class BatchConfig:
-    """All tunables of gnss_fgo.batch. Loaded from env vars at construction."""
+    """Batch-only runtime options; GNSS/IMU/NHC physics are shared via ``tc``."""
 
-    # --- solver
-    solver: str = _env_field("BATCH_SOLVER", "auto")
-    #   auto: gtsam.cuda (cuDSS) when the gtsam build has it, else CPU LM
-    max_iters: int = _env_field("BATCH_MAX_ITERS", 200)
-
-    # --- GNSS measurement model (batch uses tighter sigmas than sequential FLS)
-    sig_pr: float = _env_field("BATCH_SIG_PR", 0.1)    # [m]
-    sig_cp: float = _env_field("BATCH_SIG_CP", 0.001)  # [m]
-    huber: float = _env_field("BATCH_HUBER", HUBER_K)
-    gnc_c: float = _env_field("BATCH_GNC_C", 4.5)
-    gnc_mu_max: float = _env_field("BATCH_GNC_MU_MAX", 64.0)
-    gnc_mu_step: float = _env_field("BATCH_GNC_MU_STEP", 4.0)
-    gnc_inner_iters: int = _env_field("BATCH_GNC_INNER_ITERS", 10)
-    sig_amb: float = 30.0          # [cyc] SD ambiguity gauge prior
-    dop_sigma0: float = _env_field("DOP_SIGMA0", _TC_DEFAULTS.dop_sigma0)  # [m/s], shared with TcConfig
-    huber_dop: float = 1.0
-
-    # --- IMU (datasheet + vehicle vibration PSD from utils)
+    tc: TcConfig = field(default_factory=TcConfig.from_env)
     lever: np.ndarray = _env_field("LEVER_ARM", "0.31,0,0.55", vec=True)
-    acc_noise: np.ndarray = _env_field("IMU_ACC_NOISE", f"{IMU_ACCEL_NOISE:.6g}", vec=True, fallback="ACC_NOISE")
-    gyro_noise: np.ndarray = _env_field("IMU_GYRO_NOISE", f"{IMU_GYRO_NOISE:.6g}", vec=True, fallback="GYRO_NOISE")
-    acc_bias_rw: float = _env_field("IMU_ACC_BIAS_RW", IMU_ACCEL_BIAS_SIGMA, fallback="ACC_BIAS_RW")
-    gyro_bias_rw: float = _env_field("IMU_GYRO_BIAS_RW", IMU_GYRO_BIAS_SIGMA, fallback="GYRO_BIAS_RW")
-    integ_cov: float = 1e-3
-    gravity: float = _env_field("BATCH_GRAVITY", 9.81)
-    nhc_sigmas: tuple = (_TC_DEFAULTS.nhc_sigma_lat, _TC_DEFAULTS.nhc_sigma_vert)
-
-    # --- ambiguity resolution
+    solver: str = _env_field("BATCH_SOLVER", "auto")
+    max_iters: int = _env_field("BATCH_MAX_ITERS", 200)
+    lambda_workers: int = _env_field("AR_LAMBDA_WORKERS", 0)  # 0 = all cores, 1 = serial
     ratio: float | None = field(
         default_factory=lambda: env_float("AR_RATIO", 0.0) or None)  # None = FFRT
-    sig_fix: float = 1e-3            # [cyc] integer DD constraint
-    lambda_workers: int = _env_field("AR_LAMBDA_WORKERS", 0)  # 0 = all cores, 1 = serial
 
-    # --- per-epoch FIX validation of the fixed solution
-    fix_res: float = _env_field("FIX_RES", 0.05)          # [m]
-    fix_min_pairs: int = _env_field("FIX_MIN_PAIRS", 4)
-    fix_min_sats: int = _env_field("FIX_MIN_SATS", 4)
+    @property
+    def sig_cp(self) -> float:
+        return self.tc.err_a
+
+    @property
+    def sig_pr(self) -> float:
+        return self.tc.err_a * self.tc.err_eratio_pr

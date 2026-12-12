@@ -60,11 +60,11 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
         f"({time.perf_counter() - t0:.1f}s)")
 
     # --- tightly coupled fixed solve and per-epoch FIX validation.
-    fgraph = _graph.add_fix(graph, acc, cfg.sig_fix)
+    fgraph = _graph.add_fix(graph, acc)
     fix, dt, info = solve(fgraph, flt)
     log(f"TC fix: {dt:.2f}s {info}")
     _, cp_res, _ = _graph.residuals(fgraph, fix, idx)
-    fix_ok, fix_rej, _ = _ar.validate_fix(rows, acc, cp_res, n_ep, cfg)
+    fix_ok, fix_rej, _ = _ar.validate_fix(rows, acc, cp_res, n_ep)
     out.update(tc_fix=_graph.antenna_ecef(fix, ecef_T_nav, n_ep, cfg.lever),
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),
                sources=np.array(sources, float).reshape(-1, 2), cp_res=cp_res,

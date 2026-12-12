@@ -25,9 +25,18 @@ from .batch_preparation import (
 )
 from .factors import sd_doppler_sat_sigma
 from .utils import (
-    enu_frame, geman_mcclure_noise, huber_noise,
+    HUBER_K, enu_frame, geman_mcclure_noise, huber_noise,
     integrate_imu_segment, make_imu_params,
 )
+
+# Fixed batch graph / GNC-GM algorithm constants (not user tunables)
+_SIG_AMB = 30.0          # [cyc] SD ambiguity gauge prior
+_SIG_FIX = 1e-3          # [cyc] integer DD constraint
+_HUBER_DOP = 1.0         # GNSS-only SD Doppler Huber threshold
+_GNC_C = 4.5             # Geman-McClure scale at mu = 1
+_GNC_MU_MAX = 64.0
+_GNC_MU_STEP = 4.0
+_GNC_INNER_ITERS = 10
 
 
 def sat_points(r):
@@ -132,41 +141,41 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=No
         X(0), pos0_pt, gtsam.noiseModel.Isotropic.Sigma(3, 100.0)))
     graph.add(gtsam.PriorFactorVector(
         V(0), np.zeros(3), gtsam.noiseModel.Isotropic.Sigma(3, 50.0)))
-    add_ambiguities(graph, init, rows, cfg.sig_amb)
+    add_ambiguities(graph, init, rows, _SIG_AMB)
     for r in chain(rows, pr_rows if pr_rows is not None else ()):
         k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
         graph.add(gtsam.DoubleDifferencePseudorangeFactor(
             X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt, base,
-            huber_noise(cfg.sig_pr * w, cfg.huber)))
+            huber_noise(cfg.sig_pr * w, HUBER_K)))
         if r[ARC_REF] >= 0:
             graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
                 X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
                 r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt, base, lam,
-                huber_noise(cfg.sig_cp * w, cfg.huber)))
+                huber_noise(cfg.sig_cp * w, HUBER_K)))
     if glo_cp_rows is not None and len(glo_cp_rows):
-        add_glo_ambiguities(graph, init, glo_cp_rows, cfg.sig_amb)
+        add_glo_ambiguities(graph, init, glo_cp_rows, _SIG_AMB)
         for r in glo_cp_rows:
             k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), r[GLO_WEIGHT]
             sr, st, sbr, sbt = _glo_sat_points(r)
             graph.add(DoubleDifferencePseudorangeIfbFactor(
                 X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR], r[GLO_PR_RT], r[GLO_PR_BT],
-                sr, st, sbr, sbt, base, r[GLO_DCH], huber_noise(cfg.sig_pr * w, cfg.huber)))
+                sr, st, sbr, sbt, base, r[GLO_DCH], huber_noise(cfg.sig_pr * w, HUBER_K)))
             graph.add(DoubleDifferenceCarrierPhaseIfbFactor(
                 X(k), GLO_N(int(r[GLO_ARC_REF])), GLO_N(int(r[GLO_ARC_TGT])), GLO_IFB(f),
                 r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT], r[GLO_CP_BT],
                 sr, st, sbr, sbt, base, r[GLO_LAM_REF], r[GLO_LAM_TGT], r[GLO_DCH],
-                huber_noise(cfg.sig_cp * w, cfg.huber)))
-    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
+                huber_noise(cfg.sig_cp * w, HUBER_K)))
+    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.tc.dop_sigma0):
         graph.add(SingleDifferenceDopplerFactor(
             V(k), t[D_HZ], ref[D_HZ], t[D_LAM], ref[D_LAM],
             gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
             gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-            pos0_pt, huber_noise(sig, cfg.huber_dop), 0.0, 0.0))
+            pos0_pt, huber_noise(sig, _HUBER_DOP), 0.0, 0.0))
     return graph, init
 
 
-def add_fix(graph, accepted, sig_fix):
+def add_fix(graph, accepted, sig_fix=_SIG_FIX):
     """Copy of graph + one BetweenFactorDouble N(t) - N(r) = n per relation."""
     fgraph = gtsam.NonlinearFactorGraph(graph)
     noise = gtsam.noiseModel.Isotropic.Sigma(1, sig_fix)
@@ -187,12 +196,10 @@ MOUNT = gtsam.symbol("m", 0)
 
 def imu_params(cfg):
     return make_imu_params(
-        accel_noise=cfg.acc_noise,
-        gyro_noise=cfg.gyro_noise,
-        accel_bias_sigma=cfg.acc_bias_rw,
-        gyro_bias_sigma=cfg.gyro_bias_rw,
-        integ_cov=cfg.integ_cov,
-        gravity=cfg.gravity,
+        accel_noise=cfg.tc.acc_noise,
+        gyro_noise=cfg.tc.gyro_noise,
+        accel_bias_sigma=cfg.tc.acc_bias_rw,
+        gyro_bias_sigma=cfg.tc.gyro_bias_rw,
     )
 
 
@@ -233,7 +240,8 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     params = imu_params(cfg)
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
-    nhc_noise = gtsam.noiseModel.Diagonal.Sigmas(np.array(cfg.nhc_sigmas))
+    nhc_noise = gtsam.noiseModel.Diagonal.Sigmas(
+        np.array([cfg.tc.nhc_sigma_lat, cfg.tc.nhc_sigma_vert]))
 
     cut = np.searchsorted(t_imu, tow + 1e-6, side="right")
     omega = np.zeros((n_ep, 3))
@@ -264,10 +272,10 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     graph.add(gtsam.PriorFactorConstantBias(B(0), bias0, gtsam.noiseModel.Diagonal.Sigmas(
         np.array([0.05] * 3 + [0.005] * 3))))
 
-    add_ambiguities(graph, init, rows, cfg.sig_amb)
+    add_ambiguities(graph, init, rows, _SIG_AMB)
     glo_cp_rows = meas.get("glo_cp_rows", ())
     if len(glo_cp_rows):
-        add_glo_ambiguities(graph, init, glo_cp_rows, cfg.sig_amb)
+        add_glo_ambiguities(graph, init, glo_cp_rows, _SIG_AMB)
     return graph, init, ecef_T_nav, omega
 
 
@@ -308,7 +316,7 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
                 sr, st, sbr, sbt, base, r[GLO_LAM_REF], r[GLO_LAM_TGT], r[GLO_DCH],
                 lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
 
-    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.dop_sigma0):
+    for k, t, ref, sig in _iter_sd_doppler(dop, n_ep, cfg.tc.dop_sigma0):
         idx["dop"].append(graph.size())
         idx["dop_k"].append(k)
         graph.add(SingleDifferenceDopplerFactorArm(
@@ -340,10 +348,10 @@ def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
     base_graph, cur, ecef_T_nav, omega = build_tc_backbone(meas, imu, ant_ecef, cfg)
     n_ep = len(meas["tow"])
     cur_ant = ant_ecef
-    sched = gnc_mu_schedule(cfg.gnc_mu_max, cfg.gnc_mu_step)
+    sched = gnc_mu_schedule(_GNC_MU_MAX, _GNC_MU_STEP)
     graph, idx = None, None
     for step_i, mu in enumerate(sched):
-        c_eff = float(cfg.gnc_c) * float(np.sqrt(mu))
+        c_eff = _GNC_C * float(np.sqrt(mu))
         noise_fn = lambda s, c=c_eff: geman_mcclure_noise(s, c)
         graph, idx = attach_tc_gnss(
             base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, noise_fn, noise_fn)
@@ -351,7 +359,7 @@ def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
             log(f"TC graph: {n_ep} keyframes, {graph.size()} factors, {cur.size()} variables "
                 f"({time.perf_counter() - t0:.1f}s)")
         is_last = (step_i == len(sched) - 1)
-        iters = cfg.max_iters if is_last else cfg.gnc_inner_iters
+        iters = cfg.max_iters if is_last else _GNC_INNER_ITERS
         cur, dt, info = solve(graph, cur, cfg.solver, iters)
         log(f"TC float (GNC-GM mu={mu:g}, c={c_eff:.2f}): {dt:.2f}s {info}")
         cur_ant = antenna_ecef(cur, ecef_T_nav, n_ep, cfg.lever)
