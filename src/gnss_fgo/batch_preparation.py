@@ -12,7 +12,7 @@ from cssrlib.rtk import rtkpos
 from .config import _TC_DEFAULTS
 from .factors import _is_bds_geo, dd_snr_weight, ref_sat_var_proxy
 from .slip import detect_dop_slip, detect_gf_slip
-from .utils import GLO_PR_EFACT, auto_detect_signals, get_wavelengths
+from .utils import auto_detect_signals_with_doppler, get_wavelengths
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
@@ -87,25 +87,8 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
         dec.setSignals([rSigRnx(s) for s in sigs_rover])
         decb.setSignals([rSigRnx(s) for s in sigs_base])
     else:
-        sigs, sigsb = auto_detect_signals(
-            dec.sig_map, decb.sig_map, max_freq=nav_nf,
-            required=(uTYP.C, uTYP.L, uTYP.S),
-            systems=list(SYSTEMS), strict_freq=False)
-        rov_picks_by_sys = {}
-        for s in sigs:
-            if s.typ != uTYP.L:
-                continue
-            band = int(s.sig) // 100
-            bands = rov_picks_by_sys.setdefault(s.sys, [])
-            if band not in bands:
-                bands.append(band)
-        for sys_id, bands in rov_picks_by_sys.items():
-            rov_typ_d = {int(s.sig) // 100: s
-                         for s in dec.sig_map.get(sys_id, {}).values()
-                         if s.typ == uTYP.D}
-            for band in bands:
-                if band in rov_typ_d:
-                    sigs.append(rov_typ_d[band])
+        sigs, sigsb = auto_detect_signals_with_doppler(
+            dec.sig_map, decb.sig_map, max_freq=nav_nf, systems=list(SYSTEMS))
         dec.setSignals(sigs)
         decb.setSignals(sigsb)
     rb = np.asarray(base_ecef if base_ecef is not None else decb.pos, float)
@@ -211,8 +194,6 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                         obsb.S[irt, f] if has_sb else 0.0,
                     )
                     w = dd_snr_weight(snrs)
-                    if sys_ == uGNSS.GLO:
-                        w *= GLO_PR_EFACT
                     lam_t = get_wavelengths(obs, st, glo_ch=nav.glo_ch)[f] if sys_ == uGNSS.GLO else lam_r
                     has_cp_t = (0.0 not in (obs.L[iut, f], obsb.L[irt, f])) and lam_t > 0.0
                     if sys_ == uGNSS.GLO and has_cp_r and has_cp_t:

@@ -6,7 +6,7 @@ import os
 import gtsam
 import numpy as np
 import scipy.sparse as sp
-from cssrlib.core.mlambda import mlambda
+from cssrlib.core.mlambda import estimILS, ldldecom, mlambda, reduction, sr_boost
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
@@ -125,17 +125,20 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
     return out
 
 
-def chain_columns(col, dims, n_ep, arc_first, arc_last):
-    """ent / eli per column for keys x/v/b(k), n(a), and global symbols."""
+def chain_columns(col, dims, n_ep, arc_first, arc_last, glo_span=None):
+    """ent / eli per column for keys x/v/b(k), n(a), l(a), and global symbols."""
     n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
     ent = np.zeros(n, dtype=np.int64)
     eli = np.zeros(n, dtype=np.int64)
+    glo_span = glo_span or {}
     for key, c0 in col.items():
         sym = gtsam.Symbol(key)
         ch, idx = chr(sym.chr()), sym.index()
         d = dims[ch]
         if ch == "n":
             ent[c0], eli[c0] = arc_first.get(idx, 0), arc_last.get(idx, 0)
+        elif ch == "l":
+            ent[c0], eli[c0] = glo_span.get(c0, (0, n_ep - 1))
         elif ch in "xvb":
             ent[c0:c0 + d], eli[c0:c0 + d] = max(idx - 1, 0), idx
         else:
@@ -189,6 +192,37 @@ def group_epochs(rows):
     return out
 
 
+def _glo_arc_spans(H, col, dims):
+    """Derive exact (first_epoch, last_epoch) for each GLONASS 'l' column from H."""
+    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
+    col_ep = np.full(n, -1, dtype=np.int64)
+    glo_cols = set()
+    for key, c0 in col.items():
+        sym = gtsam.Symbol(key)
+        ch, idx = chr(sym.chr()), sym.index()
+        if ch == "x":
+            col_ep[c0:c0 + dims["x"]] = idx
+        elif ch == "l":
+            glo_cols.add(c0)
+    if not glo_cols:
+        return {}
+    first = np.full(n, np.iinfo(np.int64).max, dtype=np.int64)
+    last = np.full(n, -1, dtype=np.int64)
+    ep_r = col_ep[H.row]
+    ep_c = col_ep[H.col]
+    # H is symmetric: collect X(k) epoch for every (l, X(k)) nonzero
+    m1 = ep_c >= 0
+    if np.any(m1):
+        np.minimum.at(first, H.row[m1], ep_c[m1])
+        np.maximum.at(last, H.row[m1], ep_c[m1])
+    m2 = ep_r >= 0
+    if np.any(m2):
+        np.minimum.at(first, H.col[m2], ep_r[m2])
+        np.maximum.at(last, H.col[m2], ep_r[m2])
+    return {c: (int(first[c]), int(last[c])) if last[c] >= 0 else (0, 0)
+            for c in glo_cols}
+
+
 def _tc_chain_setup(graph, values, groups, n_ep, dims):
     H, col = information_matrix(graph, values, dims)
     first, last = {}, {}
@@ -196,7 +230,8 @@ def _tc_chain_setup(graph, values, groups, n_ep, dims):
         for a in arcs:
             first.setdefault(int(a), k)
             last[int(a)] = k
-    ent, eli = chain_columns(col, dims, n_ep, first, last)
+    glo_span = _glo_arc_spans(H, col, dims)
+    ent, eli = chain_columns(col, dims, n_ep, first, last, glo_span=glo_span)
     return H, col, ent, eli
 
 
@@ -248,55 +283,48 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def pair_residuals(rows, cp_res):
-    """Map ``(epoch, arc_ref, arc_tgt)`` to max |cp_res| and target satellite id."""
-    pair_res, pair_sats = {}, {}
-    for i in range(len(rows)):
-        r = rows[i]
-        key = (int(r[EPOCH]), int(r[ARC_REF]), int(r[ARC_TGT]))
-        val = abs(float(cp_res[i])) if np.isfinite(cp_res[i]) else np.inf
-        if key not in pair_res or val > pair_res[key]:
-            pair_res[key] = val
-        pair_sats[key] = int(r[SATNO_TGT])
-    return pair_res, pair_sats
-
-
-def _next_drop(keep, Q, res=None, sats=None, min_pairs=4):
-    """Index(es) within ``keep`` to drop next: worst-residual satellite, else max diag(Q)."""
-    q_diag = np.diag(Q[np.ix_(keep, keep)])
-    if res is None:
-        return int(np.argmax(q_diag))
-    r_keep = res[keep]
-    if sats is None:
-        return int(np.lexsort((q_diag, r_keep))[-1])
-    s_keep = sats[keep]
-    worst = max(np.unique(s_keep),
-                key=lambda s: (float(np.max(r_keep[s_keep == s])),
-                               float(np.max(q_diag[s_keep == s]))))
-    mask = np.flatnonzero(s_keep == worst)
-    if len(keep) - len(mask) >= min_pairs:
-        return mask
-    return int(mask[np.lexsort((q_diag[mask], r_keep[mask]))[-1]])
-
-
-def _solve_partial_one(a, Q, min_pairs=4, res=None, sats=None,
-                       skip_full=False, max_drops=8):
-    """Full LAMBDA, falling back to Partial AR with dimension-adaptive FFRT."""
-    keep = np.arange(len(a))
-    drops = 0
-    if skip_full and len(keep) > min_pairs:
-        keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
-        drops += 1
-    while len(keep) >= min_pairs:
-        best, _, s, info = _solve_one(a[keep], Q[np.ix_(keep, keep)])
+def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_trials=8):
+    """Full LAMBDA, falling back to Z-space Partial AR (bootstrapped SR + FFRT)."""
+    n = len(a)
+    if n < min_pairs:
+        return None, None, 0.0
+    if not skip_full:
+        best, _, s, info = _solve_one(a, Q)
         if info == 0:
             ratio = float(s[1] / max(s[0], 1e-12))
-            if ratio >= ffrt_ratio_threshold(len(keep)):
-                return keep, best, ratio
-        if len(keep) == min_pairs or drops >= max_drops:
-            break
-        keep = np.delete(keep, _next_drop(keep, Q, res, sats, min_pairs))
-        drops += 1
+            if ratio >= ffrt_ratio_threshold(n):
+                return np.arange(n), best, ratio
+    if n <= min_pairs:
+        return None, None, 0.0
+    try:
+        L, d = ldldecom(np.asarray(Q, float))
+        L, d, Z = reduction(L, d)
+        iZt = np.round(np.linalg.inv(Z.T))
+    except (np.linalg.LinAlgError, ValueError):
+        return None, None, 0.0
+    z = Z.T @ np.asarray(a, float)
+    kmax = n - min_pairs
+    k = 1
+    while k < kmax and sr_boost(d[k:]) < par_p0:
+        k += 1
+    if sr_boost(d[k:]) < par_p0:
+        return None, None, 0.0
+    for _ in range(max_trials):
+        if k > kmax:
+            return None, None, 0.0
+        keep = np.flatnonzero(np.all(iZt[:, :k] == 0.0, axis=1))
+        if len(keep) < min_pairs:
+            return None, None, 0.0
+        try:
+            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
+        except (np.linalg.LinAlgError, ValueError):
+            return None, None, 0.0
+        s0, s1 = float(sq[0]), float(sq[1])
+        ratio = float(s1 / max(s0, 1e-12))
+        if ratio >= ffrt_ratio_threshold(n - k):
+            best_keep = np.rint(iZt[keep, k:] @ zpar[:, 0]).astype(int)
+            return keep, best_keep, ratio
+        k += max(1, (kmax - k) // 4)
     return None, None, 0.0
 
 
@@ -304,14 +332,8 @@ def _solve_partial_chunk(chunk):
     return [_solve_partial_one(*item) for item in chunk]
 
 
-def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
-            pair_res=None, pair_sats=None):
-    """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats).
-
-    Optional ``pair_res`` / ``pair_sats`` map ``(epoch, arc_ref, arc_tgt)`` to
-    residual magnitude and target satellite id so Partial AR drops the
-    highest-residual satellites first.
-    """
+def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
+    """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
     probs = dd_problems(groups, values, cov)
     stats = {"problems": len(probs), "new": 0, "same": 0, "conflict": 0}
     if not probs:
@@ -327,17 +349,10 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
         if ratio[i] >= thresh:
             cand.append((float(ratio[i]), p[0], p[1], best[i]))
         elif nb > min_pairs:
-            k_ep, pairs = p[0], p[1]
-            res_vec = (np.array([pair_res.get((k_ep, int(r), int(t)), 0.0)
-                                 for r, t in pairs], dtype=float)
-                       if pair_res is not None else None)
-            sat_vec = (np.array([pair_sats.get((k_ep, int(r), int(t)), -1)
-                                 for r, t in pairs], dtype=int)
-                       if pair_res is not None and pair_sats is not None else None)
-            retry.append((i, p[2], p[3], res_vec, sat_vec))
+            retry.append((i, p[2], p[3]))
 
     if retry:
-        tasks = [(a, Q, min_pairs, r_v, s_v, True) for _, a, Q, r_v, s_v in retry]
+        tasks = [(a, Q, min_pairs, True) for _, a, Q in retry]
         w = workers or os.cpu_count() or 1
         if w <= 1 or len(tasks) < _MIN_PARALLEL:
             par_out = _solve_partial_chunk(tasks)
@@ -346,7 +361,7 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4,
             chunks = [tasks[j:j + size] for j in range(0, len(tasks), size)]
             with ProcessPoolExecutor(max_workers=w) as ex:
                 par_out = [r for part in ex.map(_solve_partial_chunk, chunks) for r in part]
-        for (i, _, _, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
+        for (i, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
             if keep is not None:
                 p = probs[i]
                 cand.append((p_rat, p[0], p[1][keep], p_best))
