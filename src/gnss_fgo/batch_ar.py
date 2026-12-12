@@ -6,7 +6,7 @@ import os
 import gtsam
 import numpy as np
 import scipy.sparse as sp
-from cssrlib.core.mlambda import mlambda
+from cssrlib.core.mlambda import estimILS, ldldecom, mlambda, reduction, sr_boost
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
@@ -283,23 +283,48 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, max_drops=8):
-    """Full LAMBDA, falling back to covariance-based Partial AR with FFRT."""
-    keep = np.arange(len(a))
-    drops = 0
-    if skip_full and len(keep) > min_pairs:
-        keep = np.delete(keep, int(np.argmax(np.diag(Q[np.ix_(keep, keep)]))))
-        drops += 1
-    while len(keep) >= min_pairs:
-        best, _, s, info = _solve_one(a[keep], Q[np.ix_(keep, keep)])
+def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_trials=8):
+    """Full LAMBDA, falling back to Z-space Partial AR (bootstrapped SR + FFRT)."""
+    n = len(a)
+    if n < min_pairs:
+        return None, None, 0.0
+    if not skip_full:
+        best, _, s, info = _solve_one(a, Q)
         if info == 0:
             ratio = float(s[1] / max(s[0], 1e-12))
-            if ratio >= ffrt_ratio_threshold(len(keep)):
-                return keep, best, ratio
-        if len(keep) == min_pairs or drops >= max_drops:
-            break
-        keep = np.delete(keep, int(np.argmax(np.diag(Q[np.ix_(keep, keep)]))))
-        drops += 1
+            if ratio >= ffrt_ratio_threshold(n):
+                return np.arange(n), best, ratio
+    if n <= min_pairs:
+        return None, None, 0.0
+    try:
+        L, d = ldldecom(np.asarray(Q, float))
+        L, d, Z = reduction(L, d)
+        iZt = np.round(np.linalg.inv(Z.T))
+    except (np.linalg.LinAlgError, ValueError):
+        return None, None, 0.0
+    z = Z.T @ np.asarray(a, float)
+    kmax = n - min_pairs
+    k = 1
+    while k < kmax and sr_boost(d[k:]) < par_p0:
+        k += 1
+    if sr_boost(d[k:]) < par_p0:
+        return None, None, 0.0
+    for _ in range(max_trials):
+        if k > kmax:
+            return None, None, 0.0
+        keep = np.flatnonzero(np.all(iZt[:, :k] == 0.0, axis=1))
+        if len(keep) < min_pairs:
+            return None, None, 0.0
+        try:
+            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
+        except (np.linalg.LinAlgError, ValueError):
+            return None, None, 0.0
+        s0, s1 = float(sq[0]), float(sq[1])
+        ratio = float(s1 / max(s0, 1e-12))
+        if ratio >= ffrt_ratio_threshold(n - k):
+            best_keep = np.rint(iZt[keep, k:] @ zpar[:, 0]).astype(int)
+            return keep, best_keep, ratio
+        k += max(1, (kmax - k) // 4)
     return None, None, 0.0
 
 

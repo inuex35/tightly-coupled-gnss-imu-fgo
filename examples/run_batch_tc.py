@@ -72,9 +72,10 @@ def main():
                     rows=meas["rows"][meas["rows"][:, 0] < max_ep],
                     dop=meas["dop"][meas["dop"][:, 0] < max_ep])
 
+    out_npz = os.environ.get("OUT_NPZ") or os.environ.get("SAVE_NPZ")
     cfg = BatchConfig()
     print(f"lever arm (FLU) {cfg.lever}, solver {cfg.solver}")
-    res = run_batch(meas, load_imu_csv(imu_csv), cfg)
+    res = run_batch(meas, load_imu_csv(imu_csv), cfg, compute_stds=bool(out_npz))
 
     if ref_csv:
         truth = reference_ecef(ref_csv, res["tow"])
@@ -86,7 +87,6 @@ def main():
         res["truth"] = truth
         res["truth_xyz"] = truth
         res["err3d"] = np.linalg.norm(res["tc_fix"] - truth, axis=1)
-    out_npz = os.environ.get("OUT_NPZ") or os.environ.get("SAVE_NPZ")
     if out_npz:
         res.update(
             sol_xyz=res["tc_fix"],

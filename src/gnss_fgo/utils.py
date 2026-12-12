@@ -307,3 +307,25 @@ def auto_detect_signals(
                 sigs.append(rov_by_typ[t][band])
                 sigsb.append(base_by_typ[t][band])
     return sigs, sigsb
+
+
+def auto_detect_signals_with_doppler(sig_map_rov, sig_map_base, max_freq=3, systems=None):
+    """auto_detect_signals(C,L,S) plus rover Doppler on the picked bands."""
+    sigs, sigsb = auto_detect_signals(
+        sig_map_rov, sig_map_base, max_freq=max_freq,
+        required=(uTYP.C, uTYP.L, uTYP.S), systems=systems, strict_freq=False)
+    picks_by_sys = {}
+    for s in sigs:
+        if s.typ != uTYP.L:
+            continue
+        band = int(s.sig) // 100
+        bands = picks_by_sys.setdefault(s.sys, [])
+        if band not in bands:
+            bands.append(band)
+    for sys_id, bands in picks_by_sys.items():
+        rov_d = {int(s.sig) // 100: s for s in sig_map_rov.get(sys_id, {}).values()
+                 if s.typ == uTYP.D}
+        for band in bands:
+            if band in rov_d:
+                sigs.append(rov_d[band])
+    return sigs, sigsb

@@ -16,7 +16,7 @@ def load_imu_csv(path: str):
     return _load_imu_csv(path, as_arrays=True)
 
 
-def run_batch(meas, imu, cfg=None, log=print):
+def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     """Run the batch pipeline on front-end arrays (prepare).
 
     meas: dict(rows, dop, tow, rb, pos0); imu: (tow, acc [m/s^2], gyro [rad/s])
@@ -43,23 +43,9 @@ def run_batch(meas, imu, cfg=None, log=print):
     out["gnss_fix"] = _graph.gnss_positions(g_flt, n_ep)
     log(f"GNSS-only batch (float): {time.perf_counter() - t0:.1f}s {g_info}")
 
-    # --- tightly coupled float: GNC-GM (default) or legacy Huber -> Cauchy.
-    if cfg.robust == "gnc":
-        graph, flt, ecef_T_nav, idx = _graph.solve_tc_gnc_gm(
-            meas, imu, out["gnss_fix"], cfg, log=log)
-    else:
-        t0 = time.perf_counter()
-        h_graph, init, ecef_T_nav, _ = _graph.build_tc_graph(
-            meas, imu, out["gnss_fix"], cfg, use_cauchy=False)
-        log(f"TC graph: {n_ep} keyframes, {h_graph.size()} factors, {init.size()} variables "
-            f"({time.perf_counter() - t0:.1f}s)")
-        flt, dt, info = solve(h_graph, init)
-        log(f"TC float (Huber): {dt:.2f}s {info}")
-        huber_ant = _graph.antenna_ecef(flt, ecef_T_nav, n_ep, cfg.lever)
-        graph, _, _, idx = _graph.build_tc_graph(
-            meas, imu, huber_ant, cfg, use_cauchy=True)
-        flt, dt, info = solve(graph, flt)
-        log(f"TC float (Cauchy): {dt:.2f}s {info}")
+    # --- tightly coupled float: GNC-GM over shared inlier backbone.
+    graph, flt, ecef_T_nav, idx = _graph.solve_tc_gnc_gm(
+        meas, imu, out["gnss_fix"], cfg, log=log)
     out["tc_float"] = _graph.antenna_ecef(flt, ecef_T_nav, n_ep, cfg.lever)
 
     # --- ambiguity resolution on carrier rows.
@@ -83,7 +69,8 @@ def run_batch(meas, imu, cfg=None, log=print):
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),
                sources=np.array(sources, float).reshape(-1, 2), cp_res=cp_res,
                ratio_pass=np.isin(np.arange(n_ep), list(passed)))
-    out.update(_ar.state_stds(fgraph, fix, groups, n_ep, _graph.TC_DIMS, _graph.MOUNT))
+    if compute_stds:
+        out.update(_ar.state_stds(fgraph, fix, groups, n_ep, _graph.TC_DIMS, _graph.MOUNT))
     out["mount_deg"] = np.degrees(fix.atRot3(_graph.MOUNT).rpy())
     out["stats"] = dict(st, fix_rate=float(fix_ok.mean()), seconds=time.perf_counter() - t_all)
     log(f"FIX {100 * fix_ok.mean():.1f}% (rejected by residual {100 * fix_rej.mean():.1f}%), "

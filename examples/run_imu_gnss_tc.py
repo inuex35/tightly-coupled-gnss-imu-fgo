@@ -22,9 +22,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import cssrlib.rinex as rn
 import cssrlib.gnss as gn
-from cssrlib.gnss import uTYP, ecef2pos
+from cssrlib.gnss import ecef2pos
 from gnss_fgo import ImuGnssTc, load_imu_csv
-from gnss_fgo.utils import auto_detect_signals
+from gnss_fgo.utils import auto_detect_signals_with_doppler
 
 
 def parse_args():
@@ -47,28 +47,10 @@ def main():
     dec.decode_obsh(obsfile)
     decb.decode_obsh(basefile)
     # GLONASS uses DDPR + SD Doppler (+ same-channel DDCP when FDMA channels match).
-    sigs, sigsb = auto_detect_signals(
+    sigs, sigsb = auto_detect_signals_with_doppler(
         dec.sig_map, decb.sig_map, max_freq=nav_nf,
-        required=(uTYP.C, uTYP.L, uTYP.S),
         systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS, gn.uGNSS.GLO],
-        strict_freq=False,
     )
-    # Add rover Doppler on the same picked bands (base has no Doppler,
-    # detslp_dop is rover-only); skip systems where rover lacks Doppler.
-    rov_picks_by_sys = {}
-    for s in sigs:
-        if s.typ != uTYP.L:
-            continue
-        band = int(s.sig) // 100
-        bands = rov_picks_by_sys.setdefault(s.sys, [])
-        if band not in bands:
-            bands.append(band)
-    for sys_id, bands in rov_picks_by_sys.items():
-        rov_typ_d = {int(s.sig) // 100: s for s in dec.sig_map.get(sys_id, {}).values()
-                     if s.typ == uTYP.D}
-        for band in bands:
-            if band in rov_typ_d:
-                sigs.append(rov_typ_d[band])
     dec.setSignals(sigs)
     decb.setSignals(sigsb)
     nav = gn.Nav(nf=nav_nf)

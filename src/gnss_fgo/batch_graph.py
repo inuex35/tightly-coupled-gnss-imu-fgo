@@ -25,7 +25,7 @@ from .batch_preparation import (
 )
 from .factors import sd_doppler_sat_sigma
 from .utils import (
-    cauchy_noise, enu_frame, geman_mcclure_noise, huber_noise,
+    enu_frame, geman_mcclure_noise, huber_noise,
     integrate_imu_segment, make_imu_params,
 )
 
@@ -319,18 +319,6 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
             dop_noise(sig), 0.0, 0.0))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
     return graph, idx
-
-
-def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
-    """Graph, initial values, ecef_T_nav and factor-index map."""
-    gnss_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
-        lambda s: huber_noise(s, cfg.huber))
-    dop_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
-        lambda s: huber_noise(s, cfg.huber_dop))
-    base_graph, init, ecef_T_nav, omega = build_tc_backbone(meas, imu, ant_ecef, cfg)
-    graph, idx = attach_tc_gnss(
-        base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_noise)
-    return graph, init, ecef_T_nav, idx
 
 
 def gnc_mu_schedule(mu_max, mu_step):
