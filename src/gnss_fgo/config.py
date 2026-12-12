@@ -6,7 +6,6 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .utils import (
-    CAUCHY_K,
     HUBER_K,
     IMU_ACCEL_BIAS_SIGMA,
     IMU_ACCEL_NOISE,
