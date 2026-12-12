@@ -269,16 +269,6 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     tc.nav.smode = 5
     float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
     tc.nav.x[0:3] = float_antenna_ecef
-    sat_res = {}
-    est = tc._last_estimate
-    if est is not None:
-        for _, j_sat, _, _, _, factor in getattr(tc, "_last_cp_factors", ()):
-            try:
-                err = abs(float(factor.unwhitenedError(est)[0]))
-            except RuntimeError:
-                continue
-            if np.isfinite(err):
-                sat_res[j_sat] = max(sat_res.get(j_sat, 0.0), err)
     amb_dict = {k: v for k, v in tc._sat_states.amb_keys_dict().items()
                 if k not in flagged}
     n_fixed, fixed_pos = _tc_ar.run_ar(
@@ -286,8 +276,7 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         key_pose=tc.Pose(key_idx),
         snr=snr_per_sat,
         visible_sat_freqs=visible_sat_freqs - flagged,
-        seeded_sat_freqs=seeded_sat_freqs,
-        sat_residuals=sat_res)
+        seeded_sat_freqs=seeded_sat_freqs)
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)
