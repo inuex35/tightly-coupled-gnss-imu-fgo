@@ -34,19 +34,14 @@ def run_batch(meas, imu, cfg=None, log=print):
     out = {"tow": tow, "stats": {}}
     t_all = time.perf_counter()
 
-    # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial trajectory.
+    # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial float trajectory.
     t0 = time.perf_counter()
     g_graph, g_init = _graph.build_gnss_graph(
         rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"),
         glo_cp_rows=meas.get("glo_cp_rows"))
-    g_flt, _, _ = solve(g_graph, g_init)
-    groups = _ar.group_epochs(rows)
-    cov = _ar.arc_covariances(g_graph, g_flt, groups, n_ep, _graph.GNSS_DIMS)
-    acc, _, _, st = _ar.resolve(groups, g_flt, cov, cfg.ratio, cfg.lambda_workers)
-    g_fix, _, _ = solve(_graph.add_fix(g_graph, acc, cfg.sig_fix), g_flt)
-    out["gnss_fix"] = _graph.gnss_positions(g_fix, n_ep)
-    log(f"GNSS-only batch: {len(acc)} integer relations, "
-        f"{time.perf_counter() - t0:.1f}s")
+    g_flt, _, g_info = solve(g_graph, g_init)
+    out["gnss_fix"] = _graph.gnss_positions(g_flt, n_ep)
+    log(f"GNSS-only batch (float): {time.perf_counter() - t0:.1f}s {g_info}")
 
     # --- tightly coupled float: GNC-GM (default) or legacy Huber -> Cauchy.
     if cfg.robust == "gnc":
