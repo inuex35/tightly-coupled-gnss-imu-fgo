@@ -110,7 +110,9 @@ def main():
     results = []
     ref_match_dt_max = 0.0
     maxage = float(os.environ.get('BASE_MAXAGE', '30.0'))
-    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=0.2)
+    dt_fill_env = os.environ.get('DT_FILL', '0.2').strip().lower()
+    dt_fill = None if dt_fill_env in ('', 'none', '0') else float(dt_fill_env)
+    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=dt_fill)
     for ne in range(nep):
         try:
             obs, obsb, dt_sync = next(sync_gen)
@@ -119,15 +121,24 @@ def main():
 
         _, tow_obs = gn.time2gpst(obs.t)
         ri_ref = int(np.argmin(np.abs(ref_tows - tow_obs)))
-        ref_match_dt_max = max(ref_match_dt_max,
-                               abs(float(ref_tows[ri_ref]) - float(tow_obs)))
-        ref_vel = ref[ri_ref]['vel']
-        ref_ecef = ref[ri_ref]['ecef']
+        dt_ref = abs(float(ref_tows[ri_ref]) - float(tow_obs))
+        has_ref = dt_ref <= 0.1
+        if has_ref:
+            ref_match_dt_max = max(ref_match_dt_max, dt_ref)
+            ref_vel = ref[ri_ref]['vel']
+            ref_ecef = ref[ri_ref]['ecef']
+        else:
+            ref_vel = np.full(3, np.nan)
+            ref_ecef = np.full(3, np.nan)
 
         sol, tag, nb, info = tc.process(obs, obsb)
 
-        enu_err = gn.ecef2enu(ecef2pos(ref_ecef), sol - ref_ecef)
-        err_3d = np.linalg.norm(sol - ref_ecef)
+        if has_ref:
+            enu_err = gn.ecef2enu(ecef2pos(ref_ecef), sol - ref_ecef)
+            err_3d = float(np.linalg.norm(sol - ref_ecef))
+        else:
+            enu_err = np.full(3, np.nan)
+            err_3d = float('nan')
         rec = {
             'ep': ne, 'tow': float(tow_obs), 'tag': tag, 'nb': nb, 'err': err_3d,
             'enu': enu_err,
@@ -173,20 +184,24 @@ def main():
     if not results:
         return
 
-    fix = [r for r in results if r['tag'] == 'FIX']
-    flt = [r for r in results if r['tag'] == 'FLT']
-    enu_all = np.array([r['enu'] for r in results])
-    err_all = np.array([r['err'] for r in results])
-    print(f"\nAll ({len(results)} ep, {len(fix)} fix ({100.0*len(fix)/len(results):.1f}%), {len(flt)} flt):")
-    print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
-          f"median: {np.median(err_all):.4f}m, "
-          f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
-    print(f"  E RMS:  {np.sqrt(np.mean(enu_all[:,0]**2)):.4f}m")
-    print(f"  N RMS:  {np.sqrt(np.mean(enu_all[:,1]**2)):.4f}m")
-    print(f"  U RMS:  {np.sqrt(np.mean(enu_all[:,2]**2)):.4f}m")
-    if fix:
-        e3f = np.array([r['err'] for r in fix])
-        print(f"  Fix 3D RMS: {np.sqrt(np.mean(e3f**2)):.4f}m")
+    valid_res = [r for r in results if np.isfinite(r['err'])]
+    fix = [r for r in valid_res if r['tag'] == 'FIX']
+    flt = [r for r in valid_res if r['tag'] == 'FLT']
+    if valid_res:
+        enu_all = np.array([r['enu'] for r in valid_res])
+        err_all = np.array([r['err'] for r in valid_res])
+        ep_lbl = (f"{len(valid_res)}/{len(results)} ep with GT"
+                  if len(valid_res) < len(results) else f"{len(results)} ep")
+        print(f"\nAll ({ep_lbl}, {len(fix)} fix ({100.0*len(fix)/len(valid_res):.1f}%), {len(flt)} flt):")
+        print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
+              f"median: {np.median(err_all):.4f}m, "
+              f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
+        print(f"  E RMS:  {np.sqrt(np.mean(enu_all[:,0]**2)):.4f}m")
+        print(f"  N RMS:  {np.sqrt(np.mean(enu_all[:,1]**2)):.4f}m")
+        print(f"  U RMS:  {np.sqrt(np.mean(enu_all[:,2]**2)):.4f}m")
+        if fix:
+            e3f = np.array([r['err'] for r in fix])
+            print(f"  Fix 3D RMS: {np.sqrt(np.mean(e3f**2)):.4f}m")
 
     savefile = os.environ.get('SAVE_NPZ')
     out = {}
