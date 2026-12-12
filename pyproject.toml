@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 authors = [{ name = "inuex35" }]
 dependencies = [
     "numpy",
-    "cssrlib @ git+https://github.com/inuex35/cssrlib.git@6f7a56caf3e4eb5e8cd6159e8456a785110d8d09",
+    "cssrlib @ git+https://github.com/inuex35/cssrlib-numba.git@feat/cpp-backend",
     # gtsam-develop is installed separately (pip install gtsam-develop).
 ]
 
