@@ -73,7 +73,7 @@ uv pip install gtsam-develop scikit-build-core ninja
 uv pip install --no-build-isolation -e .
 ```
 
-The build also compiles `_cpp_frontend` (C++20 `cssrlib` DD front-end, RINEX observation decoder, and MLAMBDA). It uses `CSSRLIB_CPP_DIR` if a local checkout is present and otherwise fetches `inuex35/cssrlib-numba@feat/cpp-port` via CMake `FetchContent`. Set `GNSS_FGO_DISABLE_CPP=1` to fall back to the Python `cssrlib` backend.
+The build also compiles `_cpp_frontend` (C++20 `cssrlib` DD front-end, RINEX observation decoder, and MLAMBDA). It uses `CSSRLIB_CPP_DIR` if a local checkout is present and otherwise fetches `inuex35/cssrlib-numba@feat/cpp-port` via CMake `FetchContent`.
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
 
@@ -104,7 +104,7 @@ Flat module layout under `src/gnss_fgo/`:
 | `config.py` | `TcConfig` and `BatchConfig` |
 | `utils.py` | geometry, IMU params/preintegration, signal auto-detection, Huber / Cauchy robust noise |
 | `batch.py`, `batch_ar.py`, `batch_graph.py`, `batch_preparation.py` | offline whole-run batch TC pipeline, front-end prep, and global AR |
-| `_cpp_accel.py`, `cpp/cpp_frontend_bindings.cpp` | optional C++20 `cssrlib` accelerator for DD front-end prep, RINEX obs decoding, and MLAMBDA (`GNSS_FGO_DISABLE_CPP=1` to disable) |
+| `_cpp_accel.py`, `cpp/cpp_frontend_bindings.cpp` | C++20 `cssrlib` backend for DD front-end prep, RINEX obs decoding, and MLAMBDA |
 
 ## Configuration
 

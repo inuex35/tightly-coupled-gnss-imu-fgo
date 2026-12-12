@@ -1,30 +1,14 @@
-"""C++20 acceleration adapters backed by ``gnss_fgo._cpp_frontend`` (cssrlib C++20).
-
-Falls back transparently to Python ``cssrlib`` if the compiled extension is
-unavailable or ``GNSS_FGO_DISABLE_CPP=1`` is set.
-"""
+"""C++20 acceleration adapters backed by ``gnss_fgo._cpp_frontend`` (cssrlib C++20)."""
 
 from __future__ import annotations
 
-import os
 import numpy as np
 
 from cssrlib.domain.structs import Obs
 from cssrlib.domain.timescale import gtime_t
 from cssrlib.engine.rtk import DDMeasurements
 
-_USE_CPP = os.environ.get("GNSS_FGO_DISABLE_CPP", "0") != "1"
-
-if _USE_CPP:
-    try:
-        from . import _cpp_frontend as _cpp
-    except ImportError:
-        _cpp = None
-else:
-    _cpp = None
-
-
-HAS_CPP = _cpp is not None
+from . import _cpp_frontend as _cpp
 
 
 def _wrap_lambda_call(fn, *args, **kwargs):
@@ -34,45 +18,38 @@ def _wrap_lambda_call(fn, *args, **kwargs):
         raise np.linalg.LinAlgError(str(exc)) from exc
 
 
-if HAS_CPP:
-    def ldldecom(Q):
-        return _wrap_lambda_call(_cpp.ldldecom, np.asarray(Q, dtype=np.float64))
+def ldldecom(Q):
+    return _wrap_lambda_call(_cpp.ldldecom, np.asarray(Q, dtype=np.float64))
 
-    def reduction(L, d):
-        return _cpp.reduction(np.asarray(L, dtype=np.float64),
-                              np.asarray(d, dtype=np.float64))
 
-    def sr_boost(d):
-        return float(_cpp.sr_boost(np.asarray(d, dtype=np.float64)))
+def reduction(L, d):
+    return _cpp.reduction(np.asarray(L, dtype=np.float64),
+                          np.asarray(d, dtype=np.float64))
 
-    def estimILS(L, d, ahat, ncands=2):
-        return _cpp.estimILS(np.asarray(L, dtype=np.float64),
-                             np.asarray(d, dtype=np.float64),
-                             np.asarray(ahat, dtype=np.float64), int(ncands))
 
-    def mlambda(ahat, Qahat, ncands=2, parmode=1, P0=0.995):
-        return _wrap_lambda_call(
-            _cpp.mlambda,
-            np.asarray(ahat, dtype=np.float64),
-            np.asarray(Qahat, dtype=np.float64),
-            int(ncands), int(parmode), float(P0),
-        )
-else:
-    from cssrlib.core.mlambda import (  # noqa: F401
-        estimILS,
-        ldldecom,
-        mlambda,
-        reduction,
-        sr_boost,
+def sr_boost(d):
+    return float(_cpp.sr_boost(np.asarray(d, dtype=np.float64)))
+
+
+def estimILS(L, d, ahat, ncands=2):
+    return _cpp.estimILS(np.asarray(L, dtype=np.float64),
+                         np.asarray(d, dtype=np.float64),
+                         np.asarray(ahat, dtype=np.float64), int(ncands))
+
+
+def mlambda(ahat, Qahat, ncands=2, parmode=1, P0=0.995):
+    return _wrap_lambda_call(
+        _cpp.mlambda,
+        np.asarray(ahat, dtype=np.float64),
+        np.asarray(Qahat, dtype=np.float64),
+        int(ncands), int(parmode), float(P0),
     )
 
 
 class CppRtkAdapter:
-    """Drop-in C++20 accelerator for ``rtkpos.prepare_double_difference_measurements``."""
+    """C++20 accelerator for ``rtkpos.prepare_double_difference_measurements``."""
 
     def __init__(self, nav, pos0, rb):
-        if not HAS_CPP:
-            raise RuntimeError("_cpp_frontend is not available")
         self.nav = nav
         self._fe = _cpp.CppRtkFrontend(
             int(nav.nf),
@@ -107,7 +84,6 @@ class CppRtkAdapter:
         if res is None:
             return None
 
-        # Keep nav.rcv.slip and nav.glo_ch synchronized for downstream consumers
         self.nav.rcv.slip[:, :] = res["slip"]
         self.nav.glo_ch.update(res["glo_ch"])
 
@@ -143,17 +119,10 @@ class CppRtkAdapter:
 
 
 def wrap_rnxdec_with_cpp(dec, obsfile):
-    """Attach a C++20 ``decode_obs`` implementation to an already-configured ``rnxdec``.
-
-    Call after ``dec.decode_obsh(obsfile)`` and ``dec.setSignals(sigs)``.
-    Replaces ``dec.decode_obs`` with a fast C++20 decoder returning standard
-    ``cssrlib.domain.structs.Obs`` objects.
-    """
-    if not HAS_CPP:
-        return dec
+    """Attach the C++20 ``decode_obs`` implementation to ``rnxdec``."""
     cdec = _cpp.CppRnxDec()
     if cdec.decode_obsh(str(obsfile)) != 0:
-        return dec
+        raise RuntimeError(f"CppRnxDec failed to open {obsfile}")
     codes = []
     for by_typ in dec.sig_tab.values():
         for sigs in by_typ.values():
