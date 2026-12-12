@@ -26,7 +26,6 @@ struct ArProblem {
     Eigen::MatrixXd cov;
     Eigen::MatrixXd cross;  // 3 x n (ENU)
     std::map<int, double> elevations;
-    std::map<int, double> residuals;
     std::map<int, double> snr;
 };
 
@@ -72,7 +71,6 @@ public:
         const std::vector<SatFreq>& keys,
         const std::map<int, double>& elevations,
         bool allow_partial = false,
-        const std::map<int, double>& residuals = {},
         const std::map<int, double>& snr = {}) const;
 
 private:
@@ -89,12 +87,6 @@ private:
         const std::vector<std::pair<SatFreq, SatFreq>>& pairs,
         const std::map<SatFreq, double>& float_values,
         const Eigen::VectorXd& bvec);
-
-    std::optional<ParResult> partial_by_residual(
-        const Eigen::VectorXd& y,
-        const Eigen::MatrixXd& Q,
-        const std::vector<std::pair<SatFreq, SatFreq>>& pairs,
-        const std::map<int, double>& residuals) const;
 
     std::optional<ParResult> partial(
         const Eigen::VectorXd& y,
@@ -116,8 +108,7 @@ std::optional<ArProblem> build_ar_problem(
     const Eigen::VectorXd* el = nullptr,
     const Eigen::VectorXd* snr = nullptr,
     const std::set<SatFreq>& visible_sat_freqs = {},
-    const std::set<SatFreq>& seeded_sat_freqs = {},
-    const std::map<int, double>& sat_residuals = {});
+    const std::set<SatFreq>& seeded_sat_freqs = {});
 
 /// Conditional position update x - Qab Qb^-1 (y_float - y_fixed) in DD space.
 Eigen::Vector3d fixed_state(const ImuGnssTc& tc,
@@ -133,7 +124,6 @@ std::pair<int, std::optional<Eigen::Vector3d>> run_ar(
     gtsam::Key key_pose,
     const Eigen::VectorXd* snr = nullptr,
     const std::set<SatFreq>& visible_sat_freqs = {},
-    const std::set<SatFreq>& seeded_sat_freqs = {},
-    const std::map<int, double>& sat_residuals = {});
+    const std::set<SatFreq>& seeded_sat_freqs = {});
 
 }  // namespace gnss_fgo

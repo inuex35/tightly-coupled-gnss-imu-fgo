@@ -407,23 +407,6 @@ EpochResult ImuGnssTc::process(const cssrlib::domain::Obs& obs,
     const Eigen::Vector3d float_antenna_ecef = antenna_ecef(pose_tc, ecef_tc);
     nav.flt.x.head<3>() = float_antenna_ecef;
 
-    std::map<int, double> sat_res;
-    for (const auto& rec : last_cp_factors_) {
-        if (!rec.factor) continue;
-        try {
-            const gtsam::Vector v = rec.factor->unwhitenedError(*last_estimate);
-            if (v.size() >= 1 && std::isfinite(v[0])) {
-                const double err = std::abs(v[0]);
-                auto it = sat_res.find(rec.tgt_sat);
-                if (it == sat_res.end() || err > it->second) {
-                    sat_res[rec.tgt_sat] = err;
-                }
-            }
-        } catch (...) {
-            continue;
-        }
-    }
-
     std::map<SatFreq, gtsam::Key> amb_dict;
     for (const auto& [k, v] : sat_states_.amb_keys_dict()) {
         if (flagged.find(k) == flagged.end()) amb_dict[k] = v;
@@ -435,7 +418,7 @@ EpochResult ImuGnssTc::process(const cssrlib::domain::Obs& obs,
 
     const auto [n_fixed, fixed_pos] = run_ar(
         *this, sat, el, amb_dict, Pose(key_idx),
-        &snr_per_sat, vis_clean, dd_res.seeded_sat_freqs, sat_res);
+        &snr_per_sat, vis_clean, dd_res.seeded_sat_freqs);
 
     if (nav.rcv.smode == 4 && fixed_pos.has_value()) {
         out.info.lambda_correction = (*fixed_pos - float_antenna_ecef).norm();

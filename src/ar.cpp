@@ -139,121 +139,6 @@ std::map<SatFreq, double> AmbiguityResolver::restore_sd(
     return fixed;
 }
 
-std::optional<AmbiguityResolver::ParResult> AmbiguityResolver::partial_by_residual(
-    const Eigen::VectorXd& y,
-    const Eigen::MatrixXd& Q,
-    const std::vector<std::pair<SatFreq, SatFreq>>& pairs,
-    const std::map<int, double>& residuals) const {
-    std::set<int> tgt_sats_set;
-    bool any_pos = false;
-    for (const auto& [_ref, tgt] : pairs) {
-        (void)_ref;
-        tgt_sats_set.insert(tgt.first);
-        auto it = residuals.find(tgt.first);
-        if (it != residuals.end() && it->second > 0.0) any_pos = true;
-    }
-    if (!any_pos) return std::nullopt;
-
-    const Eigen::VectorXd q_diag = Q.diagonal();
-    std::vector<int> sat_order(tgt_sats_set.begin(), tgt_sats_set.end());
-    auto score = [&](int s) -> std::pair<double, double> {
-        const double r = residuals.count(s) ? residuals.at(s) : 0.0;
-        double mq = 0.0;
-        for (std::size_t i = 0; i < pairs.size(); ++i) {
-            if (pairs[i].second.first == s) {
-                mq = std::max(mq, q_diag[static_cast<Eigen::Index>(i)]);
-            }
-        }
-        return {r, mq};
-    };
-    std::sort(sat_order.begin(), sat_order.end(), [&](int a, int b) {
-        return score(a) > score(b);
-    });
-
-    std::set<int> dropped;
-    for (int sat : sat_order) {
-        dropped.insert(sat);
-        std::vector<int> keep_idx;
-        std::set<int> kept_sats;
-        for (std::size_t i = 0; i < pairs.size(); ++i) {
-            if (dropped.find(pairs[i].second.first) == dropped.end()) {
-                keep_idx.push_back(static_cast<int>(i));
-                kept_sats.insert(pairs[i].first.first);
-                kept_sats.insert(pairs[i].second.first);
-            }
-        }
-        if (static_cast<int>(keep_idx.size()) < kMinFix ||
-            static_cast<int>(kept_sats.size()) < kMinSats) {
-            return std::nullopt;
-        }
-
-        const Eigen::Index nk = static_cast<Eigen::Index>(keep_idx.size());
-        Eigen::VectorXd y_sub(nk);
-        Eigen::MatrixXd Q_sub(nk, nk);
-        for (Eigen::Index r = 0; r < nk; ++r) {
-            y_sub[r] = y[keep_idx[static_cast<std::size_t>(r)]];
-            for (Eigen::Index c = 0; c < nk; ++c) {
-                Q_sub(r, c) = Q(keep_idx[static_cast<std::size_t>(r)],
-                                keep_idx[static_cast<std::size_t>(c)]);
-            }
-        }
-
-        try {
-            const auto [L_sub, d_raw] = cssrlib::core::ldldecom(Q_sub);
-            const auto [_Lr, d_sub, _Z] = cssrlib::core::reduction(L_sub, d_raw);
-            (void)_Lr;
-            (void)_Z;
-            if (cssrlib::core::sr_boost(d_sub) < kParP0) continue;
-
-            const auto ml = cssrlib::core::mlambda(y_sub, Q_sub);
-            if (ml.nfix <= 0 || ml.sqnorm.size() < 2) continue;
-
-            const double s1 = ml.sqnorm[1];
-            const double s0 =
-                (ml.sqnorm[0] <= 1e-12 * std::max(s1, 1.0)) ? 0.0 : ml.sqnorm[0];
-            const int nb = static_cast<int>(nk);
-            const double thres = ratio_threshold(nb);
-            if (s0 == 0.0 || s1 / s0 >= thres) {
-                Eigen::VectorXd dd_fixed_vec = y;
-                const Eigen::VectorXd best = ml.afix.col(0);
-                std::set<int> keep_set(keep_idx.begin(), keep_idx.end());
-                std::vector<int> drop_idx;
-                for (int i = 0; i < static_cast<int>(pairs.size()); ++i) {
-                    if (keep_set.find(i) == keep_set.end()) drop_idx.push_back(i);
-                }
-                for (Eigen::Index r = 0; r < nk; ++r) {
-                    dd_fixed_vec[keep_idx[static_cast<std::size_t>(r)]] = best[r];
-                }
-                if (!drop_idx.empty()) {
-                    const Eigen::Index nd = static_cast<Eigen::Index>(drop_idx.size());
-                    Eigen::MatrixXd Q_dk(nd, nk);
-                    Eigen::VectorXd y_drop(nd);
-                    for (Eigen::Index r = 0; r < nd; ++r) {
-                        y_drop[r] = y[drop_idx[static_cast<std::size_t>(r)]];
-                        for (Eigen::Index c = 0; c < nk; ++c) {
-                            Q_dk(r, c) = Q(drop_idx[static_cast<std::size_t>(r)],
-                                           keep_idx[static_cast<std::size_t>(c)]);
-                        }
-                    }
-                    Eigen::LDLT<Eigen::MatrixXd> ldlt(Q_sub);
-                    if (ldlt.info() == Eigen::Success) {
-                        const Eigen::MatrixXd gain = ldlt.solve(Q_dk.transpose()).transpose();
-                        const Eigen::VectorXd upd = y_drop - gain * (y_sub - best);
-                        for (Eigen::Index r = 0; r < nd; ++r) {
-                            dd_fixed_vec[drop_idx[static_cast<std::size_t>(r)]] = upd[r];
-                        }
-                    }
-                }
-                return ParResult{std::move(dd_fixed_vec), nb, s0, s1, thres,
-                                 static_cast<int>(drop_idx.size())};
-            }
-        } catch (...) {
-            continue;
-        }
-    }
-    return std::nullopt;
-}
-
 std::optional<AmbiguityResolver::ParResult> AmbiguityResolver::partial(
     const Eigen::VectorXd& y,
     const Eigen::MatrixXd& Q,
@@ -329,7 +214,6 @@ ResolverResult AmbiguityResolver::resolve(
     const std::vector<SatFreq>& keys,
     const std::map<int, double>& elevations,
     bool allow_partial,
-    const std::map<int, double>& residuals,
     const std::map<int, double>& snr) const {
     auto pairs = double_difference(keys, elevations, snr);
     std::set<int> full_sats;
@@ -381,12 +265,7 @@ ResolverResult AmbiguityResolver::resolve(
     if (sq0 > 0.0 && sq1 / sq0 < thres) {
         std::optional<ParResult> par;
         if (allow_partial) {
-            if (!residuals.empty()) {
-                par = partial_by_residual(y, Q, result.pairs, residuals);
-            }
-            if (!par.has_value()) {
-                par = partial(y, Q, result.pairs);
-            }
+            par = partial(y, Q, result.pairs);
         }
         if (!par.has_value()) return result;
         result.s0 = par->s0;
@@ -413,8 +292,7 @@ std::optional<ArProblem> build_ar_problem(
     const Eigen::VectorXd* el,
     const Eigen::VectorXd* snr,
     const std::set<SatFreq>& visible_sat_freqs,
-    const std::set<SatFreq>& seeded_sat_freqs,
-    const std::map<int, double>& sat_residuals) {
+    const std::set<SatFreq>& seeded_sat_freqs) {
     if (tc.isam2 == nullptr) return std::nullopt;
     const gtsam::ISAM2& isam2 = tc.isam2->getISAM2();
     const gtsam::Values est = tc.isam2->calculateEstimate();
@@ -494,7 +372,6 @@ std::optional<ArProblem> build_ar_problem(
     prob.cov = std::move(cov);
     prob.cross = std::move(cross);
     prob.elevations = std::move(elev);
-    prob.residuals = sat_residuals;
     prob.snr = std::move(snr_dict);
     return prob;
 }
@@ -542,21 +419,20 @@ std::pair<int, std::optional<Eigen::Vector3d>> run_ar(
     gtsam::Key key_pose,
     const Eigen::VectorXd* snr,
     const std::set<SatFreq>& visible_sat_freqs,
-    const std::set<SatFreq>& seeded_sat_freqs,
-    const std::map<int, double>& sat_residuals) {
+    const std::set<SatFreq>& seeded_sat_freqs) {
     if (tc.nav.cfg.armode == 0) return {0, std::nullopt};
 
     try {
         auto problem = build_ar_problem(
             tc, sat, amb_dict, key_pose, &el, snr,
-            visible_sat_freqs, seeded_sat_freqs, sat_residuals);
+            visible_sat_freqs, seeded_sat_freqs);
         if (!problem.has_value()) return {0, std::nullopt};
 
         AmbiguityResolver resolver(
             kFfrtP0, tc.nav.cfg.elmaskar, kFfrtMinRatio, kFfrtMaxRatio);
         const ResolverResult res = resolver.resolve(
             problem->values, problem->cov, problem->keys, problem->elevations,
-            true, problem->residuals, problem->snr);
+            true, problem->snr);
         if (res.nb <= 0) return {0, std::nullopt};
 
         const Eigen::Vector3d fpos = fixed_state(tc, *problem, res);
