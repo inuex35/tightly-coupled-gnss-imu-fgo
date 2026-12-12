@@ -71,11 +71,8 @@ def run_batch(meas, imu, cfg=None, log=print):
     t0 = time.perf_counter()
     groups = _ar.group_epochs(rows)
     cov = _ar.arc_covariances(graph, flt, groups, n_ep, _graph.TC_DIMS)
-    _, flt_cp_res, _ = _graph.residuals(graph, flt, idx)
-    pair_res, pair_sats = _ar.pair_residuals(rows, flt_cp_res)
     acc, sources, passed, st = _ar.resolve(
-        groups, flt, cov, cfg.ratio, cfg.lambda_workers,
-        pair_res=pair_res, pair_sats=pair_sats)
+        groups, flt, cov, cfg.ratio, cfg.lambda_workers)
     ratio_label = f"ratio >= {cfg.ratio}" if cfg.ratio is not None else "FFRT"
     log(f"AR: {st['ratio_pass']}/{n_ep} epochs pass {ratio_label}, "
         f"{len(acc)} integer relations, {st['conflict']} conflicts "

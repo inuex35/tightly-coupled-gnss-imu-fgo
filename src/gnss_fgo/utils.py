@@ -113,7 +113,6 @@ def get_wavelengths(obs_sd, sat: int, glo_ch: dict | None = None) -> List[float]
 
 HUBER_K = 1.345  # 95% asymptotic relative efficiency under Gaussian noise
 CAUCHY_K = 2.385  # 95% asymptotic relative efficiency under Gaussian noise (Holland & Welsch 1977)
-GLO_PR_EFACT = 1.5  # Workaround for unmodeled FDMA code IFB (cannot cancel across mixed receivers)
 
 
 def _robust_noise(sigma: float, k: float, estimator_cls):

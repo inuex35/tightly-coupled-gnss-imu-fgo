@@ -77,17 +77,16 @@ def test_partial_ar_does_not_hold(monkeypatch):
         ar.AmbiguityResolver.min_fix = orig
 
 
-def test_batch_partial_drops_highest_residual_satellite():
+def test_batch_partial_drops_highest_variance_pair():
     from gnss_fgo.batch_ar import _solve_partial_one
 
     a = np.random.default_rng(11).integers(-10, 10, size=6).astype(float)
-    a[4:] += 0.49  # sat 50 corrupted on 2 freqs
+    a[4:] += 0.49  # last 2 pairs weakly constrained and biased
     Q = np.eye(6) * 1e-4
-    Q[0, 0] = 0.05  # sat 10 has larger variance, small residual
-    res = np.array([0.01, 0.01, 0.01, 0.01, 0.40, 0.35])
-    sats = np.array([10, 20, 30, 40, 50, 50])
+    Q[4, 4] = 0.05
+    Q[5, 5] = 0.08
 
-    keep, _, ratio = _solve_partial_one(a, Q, min_pairs=4, res=res, sats=sats)
+    keep, _, ratio = _solve_partial_one(a, Q, min_pairs=4)
     assert list(keep) == [0, 1, 2, 3] and ratio > 3.0
 
 
