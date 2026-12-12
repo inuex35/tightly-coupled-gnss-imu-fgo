@@ -6,6 +6,7 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import time2gpst, timediff
 from cssrlib.rtk import rtkpos
+from ._cpp_accel import CppRtkAdapter, HAS_CPP
 
 from . import ar as _tc_ar
 from . import factors as _tc_factors
@@ -315,6 +316,9 @@ class ImuGnssTc:
         self.cfg = cfg if cfg is not None else TcConfig.from_env()
         self._apply_nav_config()
         self._init_runtime_state()
+        self._cpp_rtk = (
+            CppRtkAdapter(self.nav, pos0, self.base_ecef) if HAS_CPP else None
+        )
 
     def _apply_nav_config(self):
         self.nav.armode = int(self.cfg.armode)
@@ -362,7 +366,8 @@ class ImuGnssTc:
             self.nav.t = obs.t
         prep = None
         if obsb is not None:
-            prep = self.engine.prepare_double_difference_measurements(
+            fe = self._cpp_rtk if self._cpp_rtk is not None else self.engine
+            prep = fe.prepare_double_difference_measurements(
                 obs, obsb, pos_pred=self.nav.x[0:3].copy(),
                 dd_only=True, compute_zdres=False)
         if prep is not None and len(prep['iu']) >= 4:

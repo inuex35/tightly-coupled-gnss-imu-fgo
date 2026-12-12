@@ -8,6 +8,7 @@ import numpy as np
 from cssrlib.ephemeris import satposs
 from cssrlib.gnss import rSigRnx, sat2prn, uGNSS, uTYP
 from cssrlib.rtk import rtkpos
+from ._cpp_accel import CppRtkAdapter, HAS_CPP, wrap_rnxdec_with_cpp
 
 from .config import _TC_DEFAULTS
 from .factors import _is_bds_geo, dd_snr_weight, ref_sat_var_proxy
@@ -108,11 +109,13 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                     sigs.append(rov_typ_d[band])
         dec.setSignals(sigs)
         decb.setSignals(sigsb)
+    wrap_rnxdec_with_cpp(dec, rover_obs)
+    wrap_rnxdec_with_cpp(decb, base_obs)
     rb = np.asarray(base_ecef if base_ecef is not None else decb.pos, float)
     nav.rb = list(rb)
     nav.elmin = np.deg2rad(elmin_deg)
     nav.sat_band_plan = True
-    rtk = rtkpos(nav, dec.pos)
+    rtk = CppRtkAdapter(nav, dec.pos, rb) if HAS_CPP else rtkpos(nav, dec.pos)
     pos0 = np.array(dec.pos, float)
     nav.x[0:3] = pos0
     up = _up(pos0)
@@ -132,7 +135,10 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
         if dd is not None:
             rs, vs = dd.rs, dd.vs
         elif len(obs.sat):
-            rs, vs, _, _, _ = satposs(obs, nav)
+            if HAS_CPP and isinstance(rtk, CppRtkAdapter):
+                rs, vs, _, _, _ = rtk.satposs(obs)
+            else:
+                rs, vs, _, _, _ = satposs(obs, nav)
         else:
             continue
         _doppler_rows(dop, k, obs, rs, vs, pos0, up, nav.elmin, glo_ch=nav.glo_ch)

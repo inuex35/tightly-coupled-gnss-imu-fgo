@@ -24,6 +24,7 @@ import cssrlib.rinex as rn
 import cssrlib.gnss as gn
 from cssrlib.gnss import uTYP, ecef2pos
 from gnss_fgo import ImuGnssTc, load_imu_csv
+from gnss_fgo._cpp_accel import wrap_rnxdec_with_cpp
 from gnss_fgo.utils import auto_detect_signals
 
 
@@ -71,6 +72,8 @@ def main():
                 sigs.append(rov_typ_d[band])
     dec.setSignals(sigs)
     decb.setSignals(sigsb)
+    wrap_rnxdec_with_cpp(dec, obsfile)
+    wrap_rnxdec_with_cpp(decb, basefile)
     nav = gn.Nav(nf=nav_nf)
     dec.decode_nav(navfile, nav)
     nav.glo_ch.update(dec.glo_ch)

@@ -3,6 +3,7 @@ project(gnss_fgo LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 find_package(Python REQUIRED COMPONENTS Interpreter Development.Module)
 
@@ -59,3 +60,44 @@ set_target_properties(_extra_factors PROPERTIES
 )
 
 install(TARGETS _extra_factors DESTINATION gnss_fgo)
+
+# ---------------------------------------------------------------------------
+# C++20 cssrlib frontend + MLAMBDA module (_cpp_frontend)
+# ---------------------------------------------------------------------------
+set(CSSRLIB_CPP_DIR "/home/ubuntu/cssrlib-numba" CACHE PATH
+    "Path to local C++20 cssrlib repository (feat/cpp-port)")
+
+if(EXISTS "${CSSRLIB_CPP_DIR}/CMakeLists.txt")
+  set(CSSRLIB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(CSSRLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  add_subdirectory("${CSSRLIB_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cssrlib_cpp")
+else()
+  include(FetchContent)
+  FetchContent_Declare(
+    cssrlib_cpp
+    GIT_REPOSITORY https://github.com/inuex35/cssrlib-numba.git
+    GIT_TAG feat/cpp-port
+  )
+  set(CSSRLIB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(CSSRLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+  FetchContent_MakeAvailable(cssrlib_cpp)
+endif()
+
+python_add_library(_cpp_frontend MODULE
+  src/gnss_fgo/cpp/cpp_frontend_bindings.cpp
+  WITH_SOABI
+)
+target_compile_features(_cpp_frontend PRIVATE cxx_std_20)
+target_include_directories(_cpp_frontend PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  ${GTSAM_INCLUDE_DIRS}
+)
+if(EXISTS "${_py_env_root}/include")
+  target_include_directories(_cpp_frontend PRIVATE "${_py_env_root}/include")
+endif()
+if(EXISTS "/usr/include/eigen3")
+  target_include_directories(_cpp_frontend PRIVATE "/usr/include/eigen3")
+endif()
+target_compile_options(_cpp_frontend PRIVATE -O3 -fvisibility=hidden)
+target_link_libraries(_cpp_frontend PRIVATE cssrlib::cssrlib)
+install(TARGETS _cpp_frontend DESTINATION gnss_fgo)
