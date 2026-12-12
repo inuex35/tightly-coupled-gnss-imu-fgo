@@ -125,17 +125,20 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
     return out
 
 
-def chain_columns(col, dims, n_ep, arc_first, arc_last):
-    """ent / eli per column for keys x/v/b(k), n(a), and global symbols."""
+def chain_columns(col, dims, n_ep, arc_first, arc_last, glo_span=None):
+    """ent / eli per column for keys x/v/b(k), n(a), l(a), and global symbols."""
     n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
     ent = np.zeros(n, dtype=np.int64)
     eli = np.zeros(n, dtype=np.int64)
+    glo_span = glo_span or {}
     for key, c0 in col.items():
         sym = gtsam.Symbol(key)
         ch, idx = chr(sym.chr()), sym.index()
         d = dims[ch]
         if ch == "n":
             ent[c0], eli[c0] = arc_first.get(idx, 0), arc_last.get(idx, 0)
+        elif ch == "l":
+            ent[c0], eli[c0] = glo_span.get(c0, (0, n_ep - 1))
         elif ch in "xvb":
             ent[c0:c0 + d], eli[c0:c0 + d] = max(idx - 1, 0), idx
         else:
@@ -189,6 +192,37 @@ def group_epochs(rows):
     return out
 
 
+def _glo_arc_spans(H, col, dims):
+    """Derive exact (first_epoch, last_epoch) for each GLONASS 'l' column from H."""
+    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
+    col_ep = np.full(n, -1, dtype=np.int64)
+    glo_cols = set()
+    for key, c0 in col.items():
+        sym = gtsam.Symbol(key)
+        ch, idx = chr(sym.chr()), sym.index()
+        if ch == "x":
+            col_ep[c0:c0 + dims["x"]] = idx
+        elif ch == "l":
+            glo_cols.add(c0)
+    if not glo_cols:
+        return {}
+    first = np.full(n, np.iinfo(np.int64).max, dtype=np.int64)
+    last = np.full(n, -1, dtype=np.int64)
+    ep_r = col_ep[H.row]
+    ep_c = col_ep[H.col]
+    # H is symmetric: collect X(k) epoch for every (l, X(k)) nonzero
+    m1 = ep_c >= 0
+    if np.any(m1):
+        np.minimum.at(first, H.row[m1], ep_c[m1])
+        np.maximum.at(last, H.row[m1], ep_c[m1])
+    m2 = ep_r >= 0
+    if np.any(m2):
+        np.minimum.at(first, H.col[m2], ep_r[m2])
+        np.maximum.at(last, H.col[m2], ep_r[m2])
+    return {c: (int(first[c]), int(last[c])) if last[c] >= 0 else (0, 0)
+            for c in glo_cols}
+
+
 def _tc_chain_setup(graph, values, groups, n_ep, dims):
     H, col = information_matrix(graph, values, dims)
     first, last = {}, {}
@@ -196,7 +230,8 @@ def _tc_chain_setup(graph, values, groups, n_ep, dims):
         for a in arcs:
             first.setdefault(int(a), k)
             last[int(a)] = k
-    ent, eli = chain_columns(col, dims, n_ep, first, last)
+    glo_span = _glo_arc_spans(H, col, dims)
+    ent, eli = chain_columns(col, dims, n_ep, first, last, glo_span=glo_span)
     return H, col, ent, eli
 
 
