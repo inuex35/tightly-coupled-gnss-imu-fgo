@@ -59,7 +59,9 @@ def _prepare_tokyo(name: str, data_root: Path, work: Path):
         g.write(hdr + "\n")
         g.write(f.read())
 
-    lever = "0.378,0.579,-0.061" if name == "Odaiba" else "0.710,-0.104,-0.073"
+    # UrbanNav Tokyo has no published IMU->antenna lever arm (reference.csv is
+    # aligned to the antenna up to a fixed ~0.72 m East base/datum offset).
+    lever = "0,0,0"
     # Tamagawa TAG264 (50 Hz) shares the tactical MEMS family in utils.py defaults
     return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2", {}
 
@@ -120,27 +122,32 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
     return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none", imu_cfg
 
 
-def _print_lever_corrected(npz_path: Path, ref_csv: Path, is_batch: bool) -> None:
+def _print_offset_corrected(npz_path: Path, ref_csv: Path, is_batch: bool, fixed_enu: bool) -> None:
     d = np.load(npz_path)
-    ref = np.loadtxt(ref_csv, delimiter=",", skiprows=1)
-    t_key = "tow" if is_batch else "tc_epoch"
-    idx = np.clip(np.searchsorted(ref[:, 0], d[t_key]), 0, len(ref) - 1)
     R_e2n = xyz2enu(ecef2pos(d["base_xyz"]))
     sol = d["tc_fix"] if is_batch else d["sol_xyz"]
     valid = ~np.isnan(d["truth_xyz"]).any(axis=1)
     fix = (d["fix"].astype(bool) if is_batch else (d["smode"] == 4)) & valid
     err_enu = (sol - d["truth_xyz"]) @ R_e2n.T
-    yaw = np.pi / 2.0 - np.deg2rad(ref[idx, 10])
-    c, s = np.cos(yaw), np.sin(yaw)
-    bx = c * err_enu[:, 0] + s * err_enu[:, 1]
-    by = -s * err_enu[:, 0] + c * err_enu[:, 1]
-    bz = err_enu[:, 2]
-    lev = np.array([np.median(bx[fix]), np.median(by[fix]), np.median(bz[fix])])
-    lev_enu = np.column_stack([c * lev[0] - s * lev[1], s * lev[0] + c * lev[1], np.full_like(c, lev[2])])
-    e3 = np.linalg.norm(err_enu - lev_enu, axis=1)
+    if fixed_enu:
+        off = np.median(err_enu[fix], axis=0)
+        e3 = np.linalg.norm(err_enu - off, axis=1)
+        label = "ENU-datum-corrected"
+    else:
+        ref = np.loadtxt(ref_csv, delimiter=",", skiprows=1)
+        idx = np.clip(np.searchsorted(ref[:, 0], d["tow"]), 0, len(ref) - 1)
+        yaw = np.pi / 2.0 - np.deg2rad(ref[idx, 10])
+        c, s = np.cos(yaw), np.sin(yaw)
+        bx = c * err_enu[:, 0] + s * err_enu[:, 1]
+        by = -s * err_enu[:, 0] + c * err_enu[:, 1]
+        bz = err_enu[:, 2]
+        off = np.array([np.median(bx[fix]), np.median(by[fix]), np.median(bz[fix])])
+        off_enu = np.column_stack([c * off[0] - s * off[1], s * off[0] + c * off[1], np.full_like(c, off[2])])
+        e3 = np.linalg.norm(err_enu - off_enu, axis=1)
+        label = "Lever-corrected"
     rms = lambda x: float(np.sqrt(np.mean(x ** 2)))
     print(
-        f"\nLever-corrected ({lev.round(3)} m, n={valid.sum()}): "
+        f"\n{label} ({off.round(3)} m, n={valid.sum()}): "
         f"ALL RMS={rms(e3[valid]):.3f}m med={np.median(e3[valid]):.3f}m max={e3[valid].max():.2f}m "
         f"<0.5m={100 * (e3[valid] < 0.5).mean():.1f}% <3m={100 * (e3[valid] < 3.0).mean():.1f}% | "
         f"FIX({100 * fix.sum() / valid.sum():.1f}%) RMS={rms(e3[fix]):.3f}m med={np.median(e3[fix]):.3f}m"
@@ -172,7 +179,7 @@ def main():
     script = "examples/run_imu_gnss_tc.py" if mode == "seq" else "examples/run_batch_tc.py"
     sys.argv = [script, str(rov), str(base), str(nav), str(imu), str(ref)]
     runpy.run_path(script, run_name="__main__")
-    _print_lever_corrected(out_npz, ref, is_batch=(mode == "batch"))
+    _print_offset_corrected(out_npz, ref, is_batch=(mode == "batch"), fixed_enu=(seq in ("Odaiba", "Shinjuku")))
 
 
 if __name__ == "__main__":

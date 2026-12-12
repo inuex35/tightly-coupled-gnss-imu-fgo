@@ -58,21 +58,23 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 ### UrbanNav ([docs/urbannav.md](docs/urbannav.md)) — zero-shot with default PPC parameters
 
-**Tokyo (`u-blox F9P`, 5 Hz) — Sequential, lever-arm-corrected:**
+**Tokyo (`u-blox F9P`, 5 Hz) — ENU-datum-corrected:**
 
-| Sequence | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS | Max |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Odaiba | 6,206 | 49.3% | 0.072 m | 70.2% | 0.634 m | 0.058 m | 2.53 m |
-| Shinjuku | 10,476 | 50.3% | 0.126 m | 82.0% | 1.778 m | 0.172 m | 14.96 m |
+| Sequence | Mode | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS | Max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Odaiba | seq | 6,206 | 50.9% | 0.068 m | 83.9% | 0.366 m | 0.061 m | 2.28 m |
+| Odaiba | batch | 6,205 | 73.6% | 0.050 m | 82.8% | 0.561 m | 0.238 m | 1.68 m |
+| Shinjuku | seq | 10,476 | 49.8% | 0.114 m | 81.7% | 1.967 m | 0.168 m | 11.88 m |
+| Shinjuku | batch | 10,475 | 76.5% | 0.085 m | 85.4% | 1.127 m | 0.359 m | 4.82 m |
 
 **Hong Kong (`u-blox F9P` + Xsens MTi-10 IMU) — Sequential, antenna-vs-GT:**
 
 | Sequence | Epochs | FIX % | median | <3 m | 3D RMS | Max |
 |---|---:|---:|---:|---:|---:|---:|
-| HK-Medium (TST) | 786 | 1.7% | 2.179 m | 70.5% | 4.112 m | 23.31 m |
-| HK-Deep (Whampoa) | 1,535 | 25.4% | 1.040 m | 100.0% | 1.153 m | 2.62 m |
-| HK-Harsh (Mongkok) | 2,312 | 4.3% | 2.798 m | 51.7% | 7.005 m | 35.69 m |
-| HK-Tunnel (CHTunnel) | 288 | 32.3% | 3.876 m | 48.3% | 700.4 m | 1993.1 m |
+| HK-Medium (TST) | 786 | 2.2% | 1.666 m | 78.5% | 4.025 m | 26.80 m |
+| HK-Deep (Whampoa) | 1,535 | 26.1% | 0.873 m | 100.0% | 1.112 m | 2.34 m |
+| HK-Harsh (Mongkok) | 2,312 | 4.1% | 3.050 m | 49.1% | 5.765 m | 24.60 m |
+| HK-Tunnel (CHTunnel) | 288 | 28.1% | 8.389 m | 38.5% | 964.9 m | 2548.5 m |
 
 ## Quick start
 
