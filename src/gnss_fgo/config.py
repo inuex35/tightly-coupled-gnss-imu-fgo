@@ -96,6 +96,11 @@ class BatchConfig:
     sig_cp: float = _env_field("BATCH_SIG_CP", 0.001)  # [m]
     huber: float = _env_field("BATCH_HUBER", HUBER_K)
     cauchy: float = _env_field("BATCH_CAUCHY", CAUCHY_K)
+    robust: str = _env_field("BATCH_ROBUST", "gnc")  # "gnc" (GNC-GM) or "huber_cauchy"
+    gnc_c: float = _env_field("BATCH_GNC_C", 4.5)
+    gnc_mu_max: float = _env_field("BATCH_GNC_MU_MAX", 64.0)
+    gnc_mu_step: float = _env_field("BATCH_GNC_MU_STEP", 4.0)
+    gnc_inner_iters: int = _env_field("BATCH_GNC_INNER_ITERS", 10)
     sig_amb: float = 30.0          # [cyc] SD ambiguity gauge prior
     sig_rw: float = 5.0            # [m] GNSS-only position random walk per 0.2 s
     dop_sigma0: float = _env_field("DOP_SIGMA0", _TC_DEFAULTS.dop_sigma0)  # [m/s], shared with TcConfig

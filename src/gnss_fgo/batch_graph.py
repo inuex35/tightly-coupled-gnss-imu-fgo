@@ -24,7 +24,10 @@ from .batch_preparation import (
     PR_BR, PR_BT, PR_RR, PR_RT, SAT_BR, SAT_BT, SAT_RR, SAT_RT, WEIGHT,
 )
 from .factors import sd_doppler_sat_sigma
-from .utils import cauchy_noise, enu_frame, huber_noise, integrate_imu_segment, make_imu_params
+from .utils import (
+    cauchy_noise, enu_frame, geman_mcclure_noise, huber_noise,
+    integrate_imu_segment, make_imu_params,
+)
 
 
 def sat_points(r):
@@ -218,20 +221,15 @@ def initial_trajectory(ant_ecef, tow, R_enu2ecef, rb, lever):
     return poses, vel, speed
 
 
-def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
-    """Graph, initial values, ecef_T_nav and factor-index map."""
-    gnss_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
-        lambda s: huber_noise(s, cfg.huber))
-    dop_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
-        lambda s: huber_noise(s, cfg.huber_dop))
-    rows, dop, tow, rb = meas["rows"], meas["dop"], meas["tow"], meas["rb"]
+def build_tc_backbone(meas, imu, ant_ecef, cfg):
+    """Build inlier TC backbone (IMU, NHC, Priors, ambiguity seeds) once."""
+    rows, tow, rb = meas["rows"], meas["tow"], meas["rb"]
     R_enu2ecef, ecef_T_nav = enu_frame(rb)
     poses, vel, speed = initial_trajectory(ant_ecef, tow, R_enu2ecef, rb, cfg.lever)
     t_imu, acc, gyr = imu
     still = t_imu < tow[np.argmax(speed > 0.3)] - 1.0
     bg0 = gyr[still].mean(axis=0) if still.sum() > 100 else np.zeros(3)
     bias0 = gtsam.imuBias.ConstantBias(np.zeros(3), bg0)
-    lever, base = gtsam.Point3(*cfg.lever), gtsam.Point3(*rb)
     params = imu_params(cfg)
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
@@ -266,8 +264,21 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
     graph.add(gtsam.PriorFactorConstantBias(B(0), bias0, gtsam.noiseModel.Diagonal.Sigmas(
         np.array([0.05] * 3 + [0.005] * 3))))
 
-    idx = {"pr": [], "cp": [], "glo_cp": [], "dop": [], "dop_k": []}
     add_ambiguities(graph, init, rows, cfg.sig_amb)
+    glo_cp_rows = meas.get("glo_cp_rows", ())
+    if len(glo_cp_rows):
+        add_glo_ambiguities(graph, init, glo_cp_rows, cfg.sig_amb)
+    return graph, init, ecef_T_nav, omega
+
+
+def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_noise):
+    """Clone TC backbone and append GNSS PR/CP/GLO/Doppler factors."""
+    rows, dop, tow, rb = meas["rows"], meas["dop"], meas["tow"], meas["rb"]
+    n_ep = len(tow)
+    lever, base = gtsam.Point3(*cfg.lever), gtsam.Point3(*rb)
+    graph = gtsam.NonlinearFactorGraph(base_graph)
+
+    idx = {"pr": [], "cp": [], "glo_cp": [], "dop": [], "dop_k": []}
     for r in chain(rows, meas.get("pr_rows", ())):
         k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
         sr, st, sbr, sbt = sat_points(r)
@@ -283,7 +294,6 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
                 lam, lever, ecef_T_nav, gnss_noise(cfg.sig_cp * w)))
     glo_cp_rows = meas.get("glo_cp_rows", ())
     if len(glo_cp_rows):
-        add_glo_ambiguities(graph, init, glo_cp_rows, cfg.sig_amb)
         for r in glo_cp_rows:
             k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), r[GLO_WEIGHT]
             sr, st, sbr, sbt = _glo_sat_points(r)
@@ -308,7 +318,56 @@ def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
             gtsam.Point3(*ant_ecef[k]), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
             dop_noise(sig), 0.0, 0.0))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
+    return graph, idx
+
+
+def build_tc_graph(meas, imu, ant_ecef, cfg, use_cauchy=False):
+    """Graph, initial values, ecef_T_nav and factor-index map."""
+    gnss_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
+        lambda s: huber_noise(s, cfg.huber))
+    dop_noise = (lambda s: cauchy_noise(s, cfg.cauchy)) if use_cauchy else (
+        lambda s: huber_noise(s, cfg.huber_dop))
+    base_graph, init, ecef_T_nav, omega = build_tc_backbone(meas, imu, ant_ecef, cfg)
+    graph, idx = attach_tc_gnss(
+        base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_noise)
     return graph, init, ecef_T_nav, idx
+
+
+def gnc_mu_schedule(mu_max, mu_step):
+    """Geometric decreasing GNC-GM mu schedule ending at 1.0."""
+    mu_max = max(float(mu_max), 1.0)
+    mu_step = max(float(mu_step), 1.1)
+    sched = []
+    mu = mu_max
+    while mu > 1.0 + 1e-9:
+        sched.append(mu)
+        mu /= mu_step
+    sched.append(1.0)
+    return sched
+
+
+def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
+    """Graduated Non-Convexity (GNC-GM) over GNSS factors with fixed inlier backbone."""
+    t0 = time.perf_counter()
+    base_graph, cur, ecef_T_nav, omega = build_tc_backbone(meas, imu, ant_ecef, cfg)
+    n_ep = len(meas["tow"])
+    cur_ant = ant_ecef
+    sched = gnc_mu_schedule(cfg.gnc_mu_max, cfg.gnc_mu_step)
+    graph, idx = None, None
+    for step_i, mu in enumerate(sched):
+        c_eff = float(cfg.gnc_c) * float(np.sqrt(mu))
+        noise_fn = lambda s, c=c_eff: geman_mcclure_noise(s, c)
+        graph, idx = attach_tc_gnss(
+            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, noise_fn, noise_fn)
+        if step_i == 0:
+            log(f"TC graph: {n_ep} keyframes, {graph.size()} factors, {cur.size()} variables "
+                f"({time.perf_counter() - t0:.1f}s)")
+        is_last = (step_i == len(sched) - 1)
+        iters = cfg.max_iters if is_last else cfg.gnc_inner_iters
+        cur, dt, info = solve(graph, cur, cfg.solver, iters)
+        log(f"TC float (GNC-GM mu={mu:g}, c={c_eff:.2f}): {dt:.2f}s {info}")
+        cur_ant = antenna_ecef(cur, ecef_T_nav, n_ep, cfg.lever)
+    return graph, cur, ecef_T_nav, idx
 
 
 def antenna_ecef(values, ecef_T_nav, n_ep, lever):

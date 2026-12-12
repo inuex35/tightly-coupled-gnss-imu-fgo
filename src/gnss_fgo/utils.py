@@ -135,6 +135,11 @@ def cauchy_noise(sigma: float, k: float = CAUCHY_K):
     return _robust_noise(sigma, k, gtsam.noiseModel.mEstimator.Cauchy)
 
 
+def geman_mcclure_noise(sigma: float, c: float):
+    """Build 1-D Gaussian or GTSAM Geman-McClure robust noise model."""
+    return _robust_noise(sigma, c, gtsam.noiseModel.mEstimator.GemanMcClure)
+
+
 def sorted_amb_items(amb_dict):
     """Deterministic ``(sat, freq) -> key`` iteration sorted by sat then freq."""
     return sorted(amb_dict.items(),
