@@ -64,24 +64,16 @@ install(TARGETS _extra_factors DESTINATION gnss_fgo)
 # ---------------------------------------------------------------------------
 # C++20 cssrlib frontend + MLAMBDA module (_cpp_frontend)
 # ---------------------------------------------------------------------------
-set(CSSRLIB_CPP_DIR "/home/ubuntu/cssrlib-numba" CACHE PATH
-    "Path to local C++20 cssrlib repository (feat/cpp-port)")
-
-if(EXISTS "${CSSRLIB_CPP_DIR}/CMakeLists.txt")
-  set(CSSRLIB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(CSSRLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  add_subdirectory("${CSSRLIB_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/cssrlib_cpp")
-else()
-  include(FetchContent)
-  FetchContent_Declare(
-    cssrlib_cpp
-    GIT_REPOSITORY https://github.com/inuex35/cssrlib-numba.git
-    GIT_TAG feat/cpp-port
-  )
-  set(CSSRLIB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-  set(CSSRLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-  FetchContent_MakeAvailable(cssrlib_cpp)
-endif()
+include(FetchContent)
+FetchContent_Declare(
+  cssrlib_cpp
+  GIT_REPOSITORY https://github.com/inuex35/cssrlib-numba.git
+  GIT_TAG feat/cpp-port
+  GIT_SHALLOW TRUE
+)
+set(CSSRLIB_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CSSRLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(cssrlib_cpp)
 
 python_add_library(_cpp_frontend MODULE
   src/gnss_fgo/cpp/cpp_frontend_bindings.cpp

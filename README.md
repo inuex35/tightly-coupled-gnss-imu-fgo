@@ -73,7 +73,7 @@ uv pip install gtsam-develop scikit-build-core ninja
 uv pip install --no-build-isolation -e .
 ```
 
-The build also compiles `_cpp_frontend` (C++20 `cssrlib` DD front-end, RINEX observation decoder, and MLAMBDA). It uses `CSSRLIB_CPP_DIR` if a local checkout is present and otherwise fetches `inuex35/cssrlib-numba@feat/cpp-port` via CMake `FetchContent`.
+The build also compiles `_cpp_frontend` (C++20 `cssrlib` DD front-end, RINEX observation decoder, and MLAMBDA), automatically fetching `inuex35/cssrlib-numba@feat/cpp-port` via CMake `FetchContent`.
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
 
