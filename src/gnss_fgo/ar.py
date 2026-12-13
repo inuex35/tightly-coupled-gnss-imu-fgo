@@ -2,19 +2,24 @@
 
 from dataclasses import dataclass, field
 import logging
+import math
 
 import gtsam
 import numpy as np
-from cssrlib.core.mlambda import (
-    estimILS,
-    ldldecom,
-    reduction,
-    sr_boost,
-)
 from cssrlib.gnss import sat2prn, uGNSS
 
 from .utils import huber_noise, sorted_amb_items
 from .factors import ref_sat_var_proxy
+
+_LATTICE_NO_REDUCTION = getattr(gtsam.LatticeReduction, "None")
+
+
+def _bootstrapped_sr(d):
+    """Teunissen bootstrapped success rate from conditional variances d."""
+    return float(math.prod(
+        math.erf(1.0 / (2.0 * math.sqrt(2.0 * max(float(v), 1e-30))))
+        for v in d
+    ))
 
 
 _log = logging.getLogger(__name__)
@@ -232,20 +237,18 @@ class AmbiguityResolver:
         y = D @ x
         Q = D @ np.asarray(covariance, dtype=float) @ D.T
 
-        L, d = ldldecom(Q)
-        L, d, Z = reduction(L, d)
-        iZt = np.round(np.linalg.inv(Z.T))
-        z = Z.T @ y
-        zfix, sqnorms = estimILS(L, d, z, 2)
-        sqnorm_best = float(sqnorms[0]) if len(sqnorms) > 0 else 0.0
-        sqnorm_second = float(sqnorms[1]) if len(sqnorms) > 1 else 0.0
+        lat = gtsam.Lattice.FromCovariance(Q, gtsam.LatticeReduction.MLAMBDA)
+        kres = lat.kClosestIntegers(y, 2)
+        d2 = np.asarray(kres.squaredDistances, dtype=float)
+        sqnorm_best = float(d2[0]) if len(d2) > 0 else 0.0
+        sqnorm_second = float(d2[1]) if len(d2) > 1 else 0.0
         if sqnorm_best <= 1e-12 * max(sqnorm_second, 1.0):
             sqnorm_best = 0.0
         thres = self.ratio_threshold(len(pairs))
         result = ResolverResult(
             s0=sqnorm_best, s1=sqnorm_second, pairs=pairs, thres_used=thres)
         if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = self._partial(L, d, iZt, z, pairs) if allow_partial else None
+            par = self._partial(lat, y, pairs) if allow_partial else None
             if par is None:
                 return result
             (dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k) = par
@@ -258,7 +261,7 @@ class AmbiguityResolver:
             return result
 
         result.nb = len(pairs)
-        result.dd_fixed = iZt @ zfix[:, 0]
+        result.dd_fixed = np.rint(kres.coordinates[0]).astype(float)
         result.fixed = self._restore_sd(pairs, float_values, result.dd_fixed)
         return result
 
@@ -270,19 +273,24 @@ class AmbiguityResolver:
             fixed[tgt] = fixed[ref] - float(bvec[row])
         return fixed
 
-    def _partial(self, L, d, iZt, z, pairs):
-        """Partial AR: drop weakest decorrelated components until sr >= par_p0, then conditional-update."""
-        n = len(z)
+    def _partial(self, lat, y, pairs):
+        """Partial AR in Lattice Z-space: drop weakest reduced components until sr >= par_p0."""
+        n = len(y)
         if n <= self.min_fix:
             return None
-        Qz = L.T @ np.diag(d) @ L
+        G3 = np.asarray(lat.lowerTriangular(), dtype=float)
+        H3 = np.asarray(lat.inverseLowerTriangular(), dtype=float)
+        iZt = np.rint(lat.unimodularTransform()).T
+        z = np.linalg.solve(iZt, y)
+        d = 1.0 / (np.diag(G3) ** 2)
+        Qz = H3.T @ H3
 
         # Drop lowest-precision decorrelated components until bootstrapped SR >= par_p0
         kmax = n - self.min_fix
         k = 1
-        while k < kmax and sr_boost(d[k:]) < self.par_p0:
+        while k < kmax and _bootstrapped_sr(d[k:]) < self.par_p0:
             k += 1
-        if sr_boost(d[k:]) < self.par_p0:
+        if _bootstrapped_sr(d[k:]) < self.par_p0:
             return None
         # Search for largest subset passing the ratio test, then conditionally update dropped ones
         for k in range(k, kmax + 1):
@@ -293,14 +301,17 @@ class AmbiguityResolver:
             }
             if len(fixed_sats) < self.min_sats:
                 return None
-            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
+            sub_lat = gtsam.Lattice(G3[k:, k:], _LATTICE_NO_REDUCTION)
+            kres = sub_lat.kClosestIntegers(z[k:], 2)
+            sq = np.asarray(kres.squaredDistances, dtype=float)
             sqnorm_best, sqnorm_second = float(sq[0]), float(sq[1])
             nb = n - k
             thres = self.ratio_threshold(nb)
             if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best >= thres:
+                zpar = np.rint(kres.coordinates[0]).astype(float)
                 QP = np.linalg.solve(Qz[k:, k:].T, Qz[:k, k:].T).T
-                zc = z[:k] - QP @ (z[k:] - zpar[:, 0])
-                dd_fixed_vec = iZt @ np.concatenate((zc, zpar[:, 0]))
+                zc = z[:k] - QP @ (z[k:] - zpar)
+                dd_fixed_vec = iZt @ np.concatenate((zc, zpar))
                 return dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k
         return None
 
