@@ -6,11 +6,10 @@ import os
 import gtsam
 import numpy as np
 import scipy.sparse as sp
-from cssrlib.core.mlambda import estimILS, ldldecom, mlambda, reduction, sr_boost
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
-from .ar import ffrt_ratio_threshold
+from .ar import _LATTICE_NO_REDUCTION, _bootstrapped_sr, ffrt_ratio_threshold
 from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
@@ -18,12 +17,15 @@ _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
 def _solve_one(a, Q):
     try:
-        afix, s, _, _ = mlambda(np.asarray(a, float), np.asarray(Q, float), ncands=2)
-    except (np.linalg.LinAlgError, ValueError):
+        lat = gtsam.Lattice.FromCovariance(
+            np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
+        kres = lat.kClosestIntegers(np.asarray(a, float), 2)
+    except (np.linalg.LinAlgError, ValueError, RuntimeError):
         n = len(a)
         return np.zeros(n, int), np.zeros(n, int), np.zeros(2), -1
-    return (np.rint(afix[:, 0]).astype(int), np.rint(afix[:, 1]).astype(int),
-            np.asarray(s[:2], float), 0)
+    coords = np.rint(kres.coordinates).astype(int)
+    s = np.asarray(kres.squaredDistances, float)
+    return coords[0], coords[1], s[:2], 0
 
 
 def _solve_chunk(chunk):
@@ -297,17 +299,19 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
     if n <= min_pairs:
         return None, None, 0.0
     try:
-        L, d = ldldecom(np.asarray(Q, float))
-        L, d, Z = reduction(L, d)
-        iZt = np.round(np.linalg.inv(Z.T))
-    except (np.linalg.LinAlgError, ValueError):
+        lat = gtsam.Lattice.FromCovariance(
+            np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
+        G3 = np.asarray(lat.lowerTriangular(), dtype=float)
+        iZt = np.rint(lat.unimodularTransform()).T
+        z = np.linalg.solve(iZt, np.asarray(a, float))
+    except (np.linalg.LinAlgError, ValueError, RuntimeError):
         return None, None, 0.0
-    z = Z.T @ np.asarray(a, float)
+    d = 1.0 / (np.diag(G3) ** 2)
     kmax = n - min_pairs
     k = 1
-    while k < kmax and sr_boost(d[k:]) < par_p0:
+    while k < kmax and _bootstrapped_sr(d[k:]) < par_p0:
         k += 1
-    if sr_boost(d[k:]) < par_p0:
+    if _bootstrapped_sr(d[k:]) < par_p0:
         return None, None, 0.0
     for _ in range(max_trials):
         if k > kmax:
@@ -316,13 +320,16 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
         if len(keep) < min_pairs:
             return None, None, 0.0
         try:
-            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
-        except (np.linalg.LinAlgError, ValueError):
+            sub_lat = gtsam.Lattice(G3[k:, k:], _LATTICE_NO_REDUCTION)
+            kres = sub_lat.kClosestIntegers(z[k:], 2)
+        except (np.linalg.LinAlgError, ValueError, RuntimeError):
             return None, None, 0.0
+        sq = np.asarray(kres.squaredDistances, dtype=float)
         s0, s1 = float(sq[0]), float(sq[1])
         ratio = float(s1 / max(s0, 1e-12))
         if ratio >= ffrt_ratio_threshold(n - k):
-            best_keep = np.rint(iZt[keep, k:] @ zpar[:, 0]).astype(int)
+            zpar = np.rint(kres.coordinates[0]).astype(float)
+            best_keep = np.rint(iZt[keep, k:] @ zpar).astype(int)
             return keep, best_keep, ratio
         k += max(1, (kmax - k) // 4)
     return None, None, 0.0
