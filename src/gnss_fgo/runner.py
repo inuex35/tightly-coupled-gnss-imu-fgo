@@ -102,6 +102,8 @@ def _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info):
     if tc.nav.smode == 4:
         info['lambda_correction'] = float(np.linalg.norm(fixed_pos[0:3] - float_antenna_ecef))
         return fixed_pos[0:3], 'FIX', n_fixed
+    if fixed_pos is not None:
+        return fixed_pos[0:3], 'FLT', 0
     return float_antenna_ecef, 'FLT', n_fixed
 
 

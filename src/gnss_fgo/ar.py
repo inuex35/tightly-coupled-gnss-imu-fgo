@@ -1,6 +1,7 @@
 """Integer ambiguity resolution via GTSAM AmbiguityGraph Z-space PAR."""
 
 import logging
+import os
 
 import gtsam
 import numpy as np
@@ -153,6 +154,17 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
     except (RuntimeError, IndexError, ValueError):
         return 0, None
     if not res.fixed:
+        if os.environ.get("USE_BIE", "1") != "0":
+            k_best = int(os.environ.get("BIE_K", "10"))
+            try:
+                hyb = amb_graph.resolveHybrid(
+                    isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
+                pose_bie = gtsam.Pose3.Expmap(hyb.bieState())
+                ecef_bie = tc.R_enu2ecef @ np.asarray(pose_bie.translation(), dtype=float) + tc.base_ecef
+                bie_pos = tc._antenna_ecef(pose_bie, ecef_bie) if hasattr(tc, "_antenna_ecef") else ecef_bie
+                return 0, bie_pos
+            except (RuntimeError, IndexError, ValueError):
+                pass
         return 0, None
 
     pose_fixed = res.targetValues.atPose3(key_pose)
@@ -179,7 +191,9 @@ def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
     except Exception as ex:
         _log.warning("run_ar failed: %s", ex)
         return 0, None
-    if n_fixed <= 0 or fixed_pos is None:
+    if n_fixed <= 0:
+        return 0, fixed_pos
+    if fixed_pos is None:
         return 0, None
     tc.nav.smode = 4
     return n_fixed, fixed_pos
