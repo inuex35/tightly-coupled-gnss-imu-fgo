@@ -1,6 +1,8 @@
-"""AmbiguityResolver: synthetic problems with known integer answers."""
+"""Double-difference pairing and GTSAM AmbiguityGraph AR tests."""
 import numpy as np
-from gnss_fgo.ar import AmbiguityResolver
+import gtsam
+
+from gnss_fgo.ar import double_difference
 
 KEYS = [(1, 0), (2, 0), (3, 0), (4, 0)]     # four GPS sats, one band
 EL = {1: 1.2, 2: 0.9, 3: 0.7, 4: 0.5}
@@ -9,38 +11,60 @@ TRUTH = {(1, 0): 100.0, (2, 0): -250.0, (3, 0): 731.0, (4, 0): 12.0}
 
 def test_clean_fix_recovers_integers():
     rng = np.random.default_rng(7)
-    floats = {k: TRUTH[k] + rng.normal(0, 0.01) for k in KEYS}
-    resolver = AmbiguityResolver(thresar=3.0)
-    resolver.min_fix = 2  # synthetic problem has 4 sats (3 pairs)
-    resolver.min_sats = 4
-    r = resolver.resolve(floats, np.eye(4) * 1e-4, KEYS, EL)
-    assert r.nb > 0
-    for ref, tgt in r.pairs:
-        dd_fixed = r.fixed[ref] - r.fixed[tgt]
-        assert abs(dd_fixed - round(TRUTH[ref] - TRUTH[tgt])) < 1e-9
+    key_pose = gtsam.symbol("x", 0)
+    key_map = {k: gtsam.symbol("n", i) for i, k in enumerate(KEYS)}
+
+    fg = gtsam.NonlinearFactorGraph()
+    init = gtsam.Values()
+    init.insert(key_pose, gtsam.Pose3())
+    fg.addPriorPose3(key_pose, gtsam.Pose3(), gtsam.noiseModel.Isotropic.Sigma(6, 0.1))
+    for k, sym in key_map.items():
+        val = TRUTH[k] + float(rng.normal(0, 0.01))
+        init.insert(sym, val)
+        fg.addPriorDouble(sym, val, gtsam.noiseModel.Isotropic.Sigma(1, 0.01))
+
+    edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
+    amb_graph = gtsam.AmbiguityGraph(edges)
+    res = amb_graph.resolve(fg, init, [key_pose], True, gtsam.LatticeReduction.MLAMBDA)
+    for row, tgt in enumerate(KEYS[1:]):
+        expected = round(TRUTH[tgt] - TRUTH[KEYS[0]])
+        assert abs(res.integerCycles[row] - expected) < 1e-9
 
 
 def test_noisy_float_is_not_blindly_fixed():
     rng = np.random.default_rng(3)
-    floats = {k: TRUTH[k] + rng.normal(0, 0.45) for k in KEYS}
-    r = AmbiguityResolver(thresar=3.0).resolve(
-        floats, np.eye(4) * 0.45 ** 2, KEYS, EL)
-    assert r.nb == 0 or (r.s0 > 0 and r.s1 / r.s0 >= 3.0)
+    key_pose = gtsam.symbol("x", 0)
+    key_map = {k: gtsam.symbol("n", i) for i, k in enumerate(KEYS)}
+
+    fg = gtsam.NonlinearFactorGraph()
+    init = gtsam.Values()
+    init.insert(key_pose, gtsam.Pose3())
+    fg.addPriorPose3(key_pose, gtsam.Pose3(), gtsam.noiseModel.Isotropic.Sigma(6, 0.1))
+    for k, sym in key_map.items():
+        val = TRUTH[k] + float(rng.normal(0, 0.45))
+        init.insert(sym, val)
+        fg.addPriorDouble(sym, val, gtsam.noiseModel.Isotropic.Sigma(1, 0.45))
+
+    edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
+    amb_graph = gtsam.AmbiguityGraph(edges)
+    params = gtsam.GnssPartialAmbiguityParams(0.995, 3.0, 3, gtsam.LatticeReduction.MLAMBDA)
+    res = amb_graph.resolvePartial(fg, init, [key_pose], params)
+    assert not res.fixed
 
 
 def test_reference_is_shared_within_group():
-    pairs = AmbiguityResolver().double_difference(KEYS, EL)
+    pairs = double_difference(KEYS, EL)
     assert len({ref for ref, _ in pairs}) == 1 and len(pairs) == 3
 
 
 def test_elevation_mask_drops_low_sats():
-    pairs = AmbiguityResolver(el_mask=0.6).double_difference(KEYS, EL)
+    pairs = double_difference(KEYS, EL, el_mask=0.6)
     assert 4 not in {s for pair in pairs for (s, _) in pair}
 
 
 def test_double_difference_picks_highest_elevation_when_no_snr():
     el = {1: 0.5, 2: 0.7, 3: 0.9, 4: 1.2}
-    pairs = AmbiguityResolver().double_difference(KEYS, el)
+    pairs = double_difference(KEYS, el)
     refs = {ref for ref, _ in pairs}
     assert refs == {(4, 0)}
 
@@ -48,7 +72,7 @@ def test_double_difference_picks_highest_elevation_when_no_snr():
 def test_double_difference_prefers_higher_snr_over_slightly_higher_el():
     el = {1: 1.0, 2: 0.9, 3: 0.5, 4: 0.4}
     snr = {1: 25.0, 2: 45.0, 3: 30.0, 4: 30.0}
-    pairs = AmbiguityResolver().double_difference(KEYS, el, snr=snr)
+    pairs = double_difference(KEYS, el, snr=snr)
     refs = {ref for ref, _ in pairs}
     assert refs == {(2, 0)}
 
