@@ -9,7 +9,7 @@ import scipy.sparse as sp
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
-from .ar import _LATTICE_NO_REDUCTION, _bootstrapped_sr, ffrt_ratio_threshold
+from .ar import _LATTICE_NO_REDUCTION, ffrt_ratio_threshold
 from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
@@ -247,7 +247,7 @@ def arc_covariances(graph, values, groups, n_ep, dims):
 def state_stds(graph, values, groups, n_ep, dims, mount_key):
     """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
     H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
-    m_cols = [col[mount_key] + i for i in range(3)]
+    m_cols = [col[mount_key] + i for i in range(2)]
     epoch_cols = {
         k: ([col[X(k)] + i for i in range(6)]
             + [col[V(k)] + i for i in range(3)]
@@ -263,7 +263,7 @@ def state_stds(graph, values, groups, n_ep, dims, mount_key):
         "vel_std": stds[:, 6:9],
         "bias_acc_std": stds[:, 9:12],
         "bias_gyro_std": stds[:, 12:15],
-        "mount_std_deg": np.rad2deg(stds[:, 15:18]),
+        "mount_std_deg": np.rad2deg(stds[:, 15:17]),
     }
 
 
@@ -306,12 +306,11 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
         z = np.linalg.solve(iZt, np.asarray(a, float))
     except (np.linalg.LinAlgError, ValueError, RuntimeError):
         return None, None, 0.0
-    d = 1.0 / (np.diag(G3) ** 2)
     kmax = n - min_pairs
     k = 1
-    while k < kmax and _bootstrapped_sr(d[k:]) < par_p0:
+    while k < kmax and lat.bootstrappedSuccessRate(k) < par_p0:
         k += 1
-    if _bootstrapped_sr(d[k:]) < par_p0:
+    if lat.bootstrappedSuccessRate(k) < par_p0:
         return None, None, 0.0
     for _ in range(max_trials):
         if k > kmax:

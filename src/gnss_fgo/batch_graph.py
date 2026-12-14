@@ -206,7 +206,7 @@ def gnss_positions(values, n_ep):
 
 # ── Tightly-coupled batch graph ───────────────────────────────────────
 
-TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 3, "l": 1, "g": 1, "c": 1}
+TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 2, "l": 1, "g": 1, "c": 1}
 MOUNT = gtsam.symbol("m", 0)
 
 
@@ -275,9 +275,9 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
             t_prev=tow[k - 1], t_end=tow[k])
         graph.add(gtsam.CombinedImuFactor(X(k - 1), V(k - 1), X(k), V(k), B(k - 1), B(k), pim))
 
-    init.insert(MOUNT, gtsam.Rot3())
-    graph.add(gtsam.PriorFactorRot3(MOUNT, gtsam.Rot3(), gtsam.noiseModel.Diagonal.Sigmas(
-        np.array([0.01, 0.1, 0.1]))))
+    init.insert(MOUNT, np.zeros(2))
+    graph.add(gtsam.PriorFactorPoint2(
+        MOUNT, np.zeros(2), gtsam.noiseModel.Isotropic.Sigma(2, 0.1)))
     for k in range(n_ep):
         graph.add(gtsam.NhcFactorCalib(X(k), V(k), MOUNT, omega[k], np.zeros(3),
                                  nhc_noise))

@@ -41,38 +41,50 @@ def test_full_fix_reports_dropped_zero():
     assert res.nb == len(res.pairs) and res.dropped == 0
 
 
-def test_partial_ar_does_not_hold(monkeypatch):
+def test_partial_ar_does_not_hold():
     from types import SimpleNamespace
     import gtsam
     from gnss_fgo import ar
 
     keys, vals, cov, el, _ = _problem(n_clean=6, n_noisy=3, seed=3)
-
+    key_pose = gtsam.symbol("x", 0)
     key_map = {k: gtsam.symbol("n", i) for i, k in enumerate(keys)}
-    est = gtsam.Values()
-    for k, sym in key_map.items():
-        est.insert(sym, float(vals[k]))
+
+    fg = gtsam.NonlinearFactorGraph()
+    init = gtsam.Values()
+    init.insert(key_pose, gtsam.Pose3())
+    fg.addPriorPose3(key_pose, gtsam.Pose3(), gtsam.noiseModel.Isotropic.Sigma(6, 0.1))
+    for i, (k, sym) in enumerate(key_map.items()):
+        init.insert(sym, float(vals[k]))
+        fg.addPriorDouble(sym, float(vals[k]), gtsam.noiseModel.Isotropic.Sigma(1, float(np.sqrt(cov[i, i]))))
+
+    isam_params = gtsam.ISAM2Params()
+    isam_params.setFactorization("QR")
+    isam2 = gtsam.ISAM2(isam_params)
+    isam2.update(fg, init)
 
     pushed = []
 
-    class DummyIsam2:
-        calculateEstimate = lambda self: est
+    class SmootherProxy:
+        getISAM2 = lambda self: isam2
+        calculateEstimate = lambda self: isam2.calculateEstimate()
         update = lambda self, graph, *_: pushed.append(graph)
 
     tc = SimpleNamespace(
-        isam2=DummyIsam2(),
+        isam2=SmootherProxy(),
         nav=SimpleNamespace(armode=2, elmaskar=0.0, x=np.zeros(3)),
         R_enu2ecef=np.eye(3),
+        base_ecef=np.zeros(3),
     )
-    prob = ar.ArProblem(keys=keys, values=vals, cov=cov,
-                        cross=np.zeros((3, len(keys))),
-                        elevations=el)
-    monkeypatch.setattr(ar, "build_problem", lambda *a, **kw: prob)
     orig = ar.AmbiguityResolver.min_fix
     ar.AmbiguityResolver.min_fix = 4
     try:
-        n_fixed, _ = ar._resolve(tc, [s for s, _ in keys], key_map, 0, allow_partial=True)
-        assert n_fixed > 0 and not pushed
+        n_fixed, fixed_pos = ar._resolve(
+            tc, [s for s, _ in keys], key_map, key_pose,
+            el=[el[s] for s, _ in keys], allow_partial=True)
+        assert n_fixed > 0 and n_fixed < len(keys) - 1
+        assert fixed_pos is not None
+        assert not pushed
     finally:
         ar.AmbiguityResolver.min_fix = orig
 
