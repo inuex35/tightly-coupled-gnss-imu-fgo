@@ -159,7 +159,7 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
             try:
                 hyb = amb_graph.resolveHybrid(
                     isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
-                pose_bie = gtsam.Pose3.Expmap(hyb.bieState())
+                pose_bie = hyb.bieValues().atPose3(key_pose)
                 ecef_bie = tc.R_enu2ecef @ np.asarray(pose_bie.translation(), dtype=float) + tc.base_ecef
                 bie_pos = tc._antenna_ecef(pose_bie, ecef_bie) if hasattr(tc, "_antenna_ecef") else ecef_bie
                 return 0, bie_pos
