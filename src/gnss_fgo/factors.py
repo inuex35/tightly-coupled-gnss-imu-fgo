@@ -94,21 +94,27 @@ def max_snr_per_sat(obs, iu, nf: int) -> np.ndarray:
     return out
 
 
+def pick_ref_sat(candidates, sat_of, el_of, snr_of=None, sys_id=None,
+                 exclude_bds_geo=True):
+    """Pick candidate with minimum ref_sat_var_proxy, excluding BDS GEO when possible."""
+    if exclude_bds_geo and sys_id == uGNSS.BDS:
+        pool = [c for c in candidates if not _is_bds_geo(int(sat_of(c)))] or list(candidates)
+    else:
+        pool = list(candidates)
+    return min(pool, key=lambda c: ref_sat_var_proxy(
+        el_of(c), 0.0 if snr_of is None else snr_of(c)))
+
+
 def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
     """Select the non-BDS-GEO reference satellite with minimum estimated variance."""
     prev_ref = tc._sat_states.ref_sats.get(sys_id)
     sats_in_sys = [sat[i] for i in idx_sys]
-    prev_is_geo = (sys_id == uGNSS.BDS and prev_ref is not None
-                   and _is_bds_geo(prev_ref))
-    if prev_ref is not None and prev_ref in sats_in_sys and not prev_is_geo:
+    if (prev_ref is not None and prev_ref in sats_in_sys
+            and not (sys_id == uGNSS.BDS and _is_bds_geo(prev_ref))):
         return idx_sys[sats_in_sys.index(prev_ref)], prev_ref
-
-    pool = [i for i in idx_sys
-            if not (sys_id == uGNSS.BDS and _is_bds_geo(sat[i]))]
-    if not pool:
-        pool = idx_sys
-    ref_idx = min(pool, key=lambda i: ref_sat_var_proxy(
-        el[i], 0.0 if snr is None else snr[i]))
+    ref_idx = pick_ref_sat(
+        idx_sys, sat_of=lambda i: sat[i], el_of=lambda i: el[i],
+        snr_of=None if snr is None else (lambda i: snr[i]), sys_id=sys_id)
     return int(ref_idx), sat[ref_idx]
 
 

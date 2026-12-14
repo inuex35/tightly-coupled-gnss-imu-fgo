@@ -44,10 +44,9 @@ _GNC_MU_STEP = 4.0
 _GNC_INNER_ITERS = 10
 
 
-def sat_points(r):
+def sat_points(r, cols=(SAT_RR, SAT_RT, SAT_BR, SAT_BT)):
     """(ref@rover, tgt@rover, ref@base, tgt@base) satellite positions."""
-    return (gtsam.Point3(*r[SAT_RR]), gtsam.Point3(*r[SAT_RT]),
-            gtsam.Point3(*r[SAT_BR]), gtsam.Point3(*r[SAT_BT]))
+    return tuple(gtsam.Point3(*r[c]) for c in cols)
 
 
 def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
@@ -95,10 +94,7 @@ def GLO_CODE_IFB(f):
     return gtsam.symbol("c", int(f))
 
 
-def _glo_sat_points(r):
-    """(ref@rover, tgt@rover, ref@base, tgt@base) satellite positions for GLONASS row."""
-    return (gtsam.Point3(*r[GLO_SAT_RR]), gtsam.Point3(*r[GLO_SAT_RT]),
-            gtsam.Point3(*r[GLO_SAT_BR]), gtsam.Point3(*r[GLO_SAT_BT]))
+_GLO_SAT_COLS = (GLO_SAT_RR, GLO_SAT_RT, GLO_SAT_BR, GLO_SAT_BT)
 
 
 def add_glo_ambiguities(graph, init, glo_cp_rows, sig_amb):
@@ -175,7 +171,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=No
         add_glo_ambiguities(graph, init, glo_cp_rows, _SIG_AMB)
         for r in glo_cp_rows:
             k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), r[GLO_WEIGHT]
-            sr, st, sbr, sbt = _glo_sat_points(r)
+            sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
             graph.add(DoubleDifferencePseudorangeIfbFactor(
                 X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR], r[GLO_PR_RT], r[GLO_PR_BT],
                 sr, st, sbr, sbt, base, r[GLO_DCH], huber_noise(cfg.sig_pr * w, HUBER_K)))
@@ -320,7 +316,7 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
     if len(glo_cp_rows):
         for r in glo_cp_rows:
             k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), r[GLO_WEIGHT]
-            sr, st, sbr, sbt = _glo_sat_points(r)
+            sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
             idx["pr"].append(graph.size())
             graph.add(DoubleDifferencePseudorangeIfbFactorArm(
                 X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR], r[GLO_PR_RT], r[GLO_PR_BT],
