@@ -64,6 +64,16 @@ def dd_snr_weight(snrs) -> float:
     return float(np.sqrt(sum(2.0 * _snr_var_scale(s) for s in snrs)))
 
 
+def sd_obs_sigma(tc, is_pseudorange, snr_r, snr_b, dt_s):
+    """Single-difference observation σ [m] such that σ_sd(ref)² + σ_sd(tgt)² == dd_obs_sigma²."""
+    cfg = tc.cfg
+    fact = cfg.err_eratio_pr if is_pseudorange else 1.0
+    a = fact * cfg.err_a
+    d = _CLIGHT * _SCLKSTAB * dt_s
+    var_sd = 2.0 * (a * a) * (_snr_var_scale(snr_r) + _snr_var_scale(snr_b)) + d * d
+    return float(np.sqrt(var_sd))
+
+
 def dd_obs_sigma(tc, is_pseudorange, snrs, dt_s):
     """SNR-weighted DD observation σ [m] matching zenith varerr at _SNR_REF_DBHZ."""
     cfg = tc.cfg
@@ -289,6 +299,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
     n_dd = 0
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
+    pr_robust = gtsam.noiseModel.mEstimator.Cauchy.Create(CAUCHY_K)
     for sys_id in sorted(obs_sd.sig.keys(), key=int):
         idx_sys = np.where(sat_sys_for_obs == int(sys_id))[0].tolist()
         if len(idx_sys) < 2:
@@ -300,6 +311,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         lams = get_wavelengths(obs_sd, ref_sat, glo_ch=tc.nav.glo_ch)
         ref_pt = gtsam.Point3(*rs[iu[ref_idx], :3])
         ref_base_pt = gtsam.Point3(*rsb[ir_map[ref_sat], :3])
+        pr_batches = {}  # f -> (ref_meas, [tgt_meas, ...])
         for j_idx in idx_sys:
             if j_idx == ref_idx:
                 continue
@@ -328,9 +340,9 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obs.S[iu[j_idx], f] if has_s_r else 0.0,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
-                sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
                 if sys_id == uGNSS.GLO:
+                    sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
                     glo_ch = tc.nav.glo_ch or {}
                     delta_ch = glo_ch.get(int(ref_sat), 0) - glo_ch.get(int(j_sat), 0)
                     key_cifb = _resolve_glo_code_ifb_key(ctx, f)
@@ -338,9 +350,15 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                         key_pose, key_cifb, *pr_obs, *sat_pts, tc.base_pt,
                         float(delta_ch), lever, tc.ecef_T_nav, cauchy_noise(sigma_pr)))
                 else:
-                    graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-                        key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
-                        tc.ecef_T_nav, cauchy_noise(sigma_pr)))
+                    if f not in pr_batches:
+                        sig_ref = sd_obs_sigma(tc, True, snrs[0], snrs[1], dt_s)
+                        ref_meas = gtsam.SingleDifferencePseudorangeMeasurement(
+                            pr_obs[0], pr_obs[1], ref_pt, ref_base_pt, sig_ref)
+                        pr_batches[f] = (ref_meas, [])
+                    sig_tgt = sd_obs_sigma(tc, True, snrs[2], snrs[3], dt_s)
+                    pr_batches[f][1].append(
+                        gtsam.SingleDifferencePseudorangeMeasurement(
+                            pr_obs[2], pr_obs[3], j_pt, j_base_pt, sig_tgt))
                 n_dd += 1
                 if obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0:
                     continue
@@ -377,6 +395,10 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     continue
                 n_dd += _build_cp_pair(
                     ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
+        for ref_meas, tgt_list in pr_batches.values():
+            graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                key_pose, tc.base_pt, lever, tc.ecef_T_nav,
+                ref_meas, tgt_list, pr_robust))
     for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
     tc._last_cp_factors = ctx.cp_factors

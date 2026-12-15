@@ -12,7 +12,6 @@ from scipy.linalg import cho_factor, cho_solve
 from .ar import ffrt_ratio_threshold
 from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
 
-_LATTICE_NO_REDUCTION = getattr(gtsam.LatticeReduction, "None")
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
 
@@ -305,7 +304,6 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
     try:
         lat = gtsam.Lattice.FromCovariance(
             np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
-        G3 = np.asarray(lat.lowerTriangular(), dtype=float)
         iZt = np.rint(lat.unimodularTransform()).T
         z = np.linalg.solve(iZt, np.asarray(a, float))
     except (np.linalg.LinAlgError, ValueError, RuntimeError):
@@ -323,8 +321,7 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
         if len(keep) < min_pairs:
             return None, None, 0.0
         try:
-            sub_lat = gtsam.Lattice(G3[k:, k:], _LATTICE_NO_REDUCTION)
-            kres = sub_lat.kClosestIntegers(z[k:], 2)
+            kres = lat.reducedSuffix(k).kClosestIntegers(z[k:], 2)
         except (np.linalg.LinAlgError, ValueError, RuntimeError):
             return None, None, 0.0
         sq = np.asarray(kres.squaredDistances, dtype=float)
