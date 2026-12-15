@@ -30,12 +30,12 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 | run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
 |-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.45 m | 0.039 m | 0.11 m  | 79.3 % | 91.2 % |  7.19 m |
-| tokyo run2  |  9151 ep  |  0.65 m | 0.031 m | 0.07 m  | 87.1 % | 95.4 % |  6.85 m |
-| tokyo run3  | 15301 ep  |  0.37 m | 0.029 m | 0.07 m  | 91.2 % | 98.1 % |  6.06 m |
-| nagoya run1 |  7651 ep  |  0.58 m | 0.114 m | 0.12 m  | 82.6 % | 93.3 % |  6.57 m |
-| nagoya run2 |  9451 ep  |  1.02 m | 0.215 m | 0.47 m  | 72.0 % | 66.0 % |  3.23 m |
-| nagoya run3 |  5201 ep  |  0.35 m | 0.119 m | 0.15 m  | 73.2 % | 94.4 % |  2.57 m |
+| tokyo run1  | 11951 ep  |  0.45 m | 0.038 m | 0.13 m  | 80.8 % | 91.3 % |  7.19 m |
+| tokyo run2  |  9151 ep  |  0.65 m | 0.031 m | 0.08 m  | 87.0 % | 94.9 % |  6.86 m |
+| tokyo run3  | 15301 ep  |  0.36 m | 0.028 m | 0.07 m  | 91.1 % | 98.1 % |  6.06 m |
+| nagoya run1 |  7651 ep  |  0.53 m | 0.114 m | 0.12 m  | 82.6 % | 93.4 % |  5.95 m |
+| nagoya run2 |  9451 ep  |  1.02 m | 0.216 m | 0.63 m  | 73.9 % | 66.4 % |  4.59 m |
+| nagoya run3 |  5201 ep  |  0.25 m | 0.118 m | 0.14 m  | 74.0 % | 97.4 % |  3.20 m |
 
 ![tokyo_defaults](docs/tokyo_defaults.png)
 
@@ -45,12 +45,12 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 | run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
 |-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.16 m | 0.037 m | 0.14 m  | 78.2 % | 96.7 % |  0.75 m |
-| tokyo run2  |  9151 ep  |  0.17 m | 0.031 m | 0.09 m  | 70.3 % | 97.1 % |  1.03 m |
-| tokyo run3  | 15301 ep  |  0.12 m | 0.030 m | 0.06 m  | 75.1 % | 99.2 % |  2.01 m |
-| nagoya run1 |  7651 ep  |  0.39 m | 0.121 m | 0.14 m  | 73.8 % | 96.9 % |  5.52 m |
-| nagoya run2 |  9451 ep  |  0.81 m | 0.196 m | 0.77 m  | 68.6 % | 63.7 % |  2.37 m |
-| nagoya run3 |  5201 ep  |  0.12 m | 0.106 m | 0.11 m  | 68.3 % | 99.3 % |  0.75 m |
+| tokyo run1  | 11951 ep  |  0.16 m | 0.037 m | 0.14 m  | 78.1 % | 96.7 % |  0.75 m |
+| tokyo run2  |  9151 ep  |  0.17 m | 0.031 m | 0.09 m  | 70.9 % | 97.1 % |  1.03 m |
+| tokyo run3  | 15301 ep  |  0.12 m | 0.030 m | 0.06 m  | 75.4 % | 99.2 % |  2.01 m |
+| nagoya run1 |  7651 ep  |  0.37 m | 0.121 m | 0.14 m  | 73.7 % | 97.1 % |  5.26 m |
+| nagoya run2 |  9451 ep  |  0.81 m | 0.196 m | 0.77 m  | 68.9 % | 63.7 % |  2.37 m |
+| nagoya run3 |  5201 ep  |  0.12 m | 0.105 m | 0.11 m  | 70.9 % | 99.3 % |  0.75 m |
 
 ![tokyo_batch](docs/tokyo_batch.png)
 
