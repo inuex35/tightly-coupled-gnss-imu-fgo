@@ -3,6 +3,7 @@ import numpy as np
 import gtsam
 
 from gnss_fgo.ar import double_difference
+from gnss_fgo.manifold_ar import ManifoldAmbiguityConditioner
 
 KEYS = [(1, 0), (2, 0), (3, 0), (4, 0)]     # four GPS sats, one band
 EL = {1: 1.2, 2: 0.9, 3: 0.7, 4: 0.5}
@@ -25,10 +26,11 @@ def test_clean_fix_recovers_integers():
 
     edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
     amb_graph = gtsam.AmbiguityGraph(edges)
-    res = amb_graph.resolve(fg, init, [key_pose], True, gtsam.LatticeReduction.MLAMBDA)
+    res = ManifoldAmbiguityConditioner(amb_graph).resolve(
+        fg, init, [key_pose], True, gtsam.LatticeReduction.MLAMBDA)
     for row, tgt in enumerate(KEYS[1:]):
         expected = round(TRUTH[tgt] - TRUTH[KEYS[0]])
-        assert abs(res.integerCycles[row] - expected) < 1e-9
+        assert abs(res.integer_cycles[row] - expected) < 1e-9
 
 
 def test_noisy_float_is_not_blindly_fixed():
@@ -48,7 +50,7 @@ def test_noisy_float_is_not_blindly_fixed():
     edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
     amb_graph = gtsam.AmbiguityGraph(edges)
     params = gtsam.GnssPartialAmbiguityParams(0.995, 3.0, 3, gtsam.LatticeReduction.MLAMBDA)
-    res = amb_graph.resolvePartial(fg, init, [key_pose], params)
+    res = ManifoldAmbiguityConditioner(amb_graph).resolve_partial(fg, init, [key_pose], params)
     assert not res.fixed
 
 

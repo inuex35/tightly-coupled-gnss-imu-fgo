@@ -8,6 +8,7 @@ import numpy as np
 from cssrlib.gnss import sat2prn, uGNSS
 
 from .factors import pick_ref_sat
+from .manifold_ar import ManifoldAmbiguityConditioner
 from .utils import huber_noise, sorted_amb_items
 
 _log = logging.getLogger(__name__)
@@ -149,17 +150,18 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
     params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(
         nb, p0=_FFRT_P0, thresar_min=_FFRT_MIN_RATIO, thresar_max=_FFRT_MAX_RATIO)
 
+    cond = ManifoldAmbiguityConditioner(amb_graph)
     try:
-        res = amb_graph.resolvePartial(isam2, est, [key_pose], params)
+        res = cond.resolve_partial(isam2, est, [key_pose], params)
     except (RuntimeError, IndexError, ValueError):
         return 0, None
     if not res.fixed:
         if os.environ.get("USE_BIE", "1") != "0":
             k_best = int(os.environ.get("BIE_K", "10"))
             try:
-                hyb = amb_graph.resolveHybrid(
+                hyb = cond.resolve_hybrid(
                     isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
-                pose_bie = hyb.bieValues().atPose3(key_pose)
+                pose_bie = hyb.bie_values.atPose3(key_pose)
                 ecef_bie = tc.R_enu2ecef @ np.asarray(pose_bie.translation(), dtype=float) + tc.base_ecef
                 bie_pos = tc._antenna_ecef(pose_bie, ecef_bie) if hasattr(tc, "_antenna_ecef") else ecef_bie
                 return 0, bie_pos
@@ -167,15 +169,15 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
                 pass
         return 0, None
 
-    pose_fixed = res.targetValues.atPose3(key_pose)
+    pose_fixed = res.target_values.atPose3(key_pose)
     ecef_fixed = tc.R_enu2ecef @ np.asarray(pose_fixed.translation(), dtype=float) + tc.base_ecef
     fixed_pos = tc._antenna_ecef(pose_fixed, ecef_fixed) if hasattr(tc, "_antenna_ecef") else ecef_fixed
 
-    if tc.nav.armode >= 2 and res.numFixed == res.numTotal:
+    if tc.nav.armode >= 2 and res.num_fixed == res.num_total:
         # Cycle rows are N_tgt - N_ref; negate for BetweenFactorDouble(kt, kr, N_ref - N_tgt).
-        u_fixed = np.rint(np.linalg.solve(res.zTransform, res.fixedZ))
+        u_fixed = np.rint(np.linalg.solve(res.z_transform, res.fixed_z))
         _hold_fixed_dd(tc, amb_dict, pairs, -u_fixed)
-    return int(res.numFixed), fixed_pos
+    return int(res.num_fixed), fixed_pos
 
 
 def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
