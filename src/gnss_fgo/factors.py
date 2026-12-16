@@ -64,6 +64,16 @@ def dd_snr_weight(snrs) -> float:
     return float(np.sqrt(sum(2.0 * _snr_var_scale(s) for s in snrs)))
 
 
+def sd_obs_sigma(tc, is_pseudorange, snr_r, snr_b, dt_s):
+    """Single-difference observation σ [m] such that σ_sd(ref)² + σ_sd(tgt)² == dd_obs_sigma²."""
+    cfg = tc.cfg
+    fact = cfg.err_eratio_pr if is_pseudorange else 1.0
+    a = fact * cfg.err_a
+    d = _CLIGHT * _SCLKSTAB * dt_s
+    var_sd = 2.0 * (a * a) * (_snr_var_scale(snr_r) + _snr_var_scale(snr_b)) + d * d
+    return float(np.sqrt(var_sd))
+
+
 def dd_obs_sigma(tc, is_pseudorange, snrs, dt_s):
     """SNR-weighted DD observation σ [m] matching zenith varerr at _SNR_REF_DBHZ."""
     cfg = tc.cfg
@@ -94,21 +104,27 @@ def max_snr_per_sat(obs, iu, nf: int) -> np.ndarray:
     return out
 
 
+def pick_ref_sat(candidates, sat_of, el_of, snr_of=None, sys_id=None,
+                 exclude_bds_geo=True):
+    """Pick candidate with minimum ref_sat_var_proxy, excluding BDS GEO when possible."""
+    if exclude_bds_geo and sys_id == uGNSS.BDS:
+        pool = [c for c in candidates if not _is_bds_geo(int(sat_of(c)))] or list(candidates)
+    else:
+        pool = list(candidates)
+    return min(pool, key=lambda c: ref_sat_var_proxy(
+        el_of(c), 0.0 if snr_of is None else snr_of(c)))
+
+
 def _pick_ref_sat_idx(tc, sys_id, idx_sys, sat, el, snr=None):
     """Select the non-BDS-GEO reference satellite with minimum estimated variance."""
     prev_ref = tc._sat_states.ref_sats.get(sys_id)
     sats_in_sys = [sat[i] for i in idx_sys]
-    prev_is_geo = (sys_id == uGNSS.BDS and prev_ref is not None
-                   and _is_bds_geo(prev_ref))
-    if prev_ref is not None and prev_ref in sats_in_sys and not prev_is_geo:
+    if (prev_ref is not None and prev_ref in sats_in_sys
+            and not (sys_id == uGNSS.BDS and _is_bds_geo(prev_ref))):
         return idx_sys[sats_in_sys.index(prev_ref)], prev_ref
-
-    pool = [i for i in idx_sys
-            if not (sys_id == uGNSS.BDS and _is_bds_geo(sat[i]))]
-    if not pool:
-        pool = idx_sys
-    ref_idx = min(pool, key=lambda i: ref_sat_var_proxy(
-        el[i], 0.0 if snr is None else snr[i]))
+    ref_idx = pick_ref_sat(
+        idx_sys, sat_of=lambda i: sat[i], el_of=lambda i: el[i],
+        snr_of=None if snr is None else (lambda i: snr[i]), sys_id=sys_id)
     return int(ref_idx), sat[ref_idx]
 
 
@@ -283,6 +299,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
     n_dd = 0
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
 
+    pr_robust = gtsam.noiseModel.mEstimator.Cauchy.Create(CAUCHY_K)
     for sys_id in sorted(obs_sd.sig.keys(), key=int):
         idx_sys = np.where(sat_sys_for_obs == int(sys_id))[0].tolist()
         if len(idx_sys) < 2:
@@ -294,6 +311,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         lams = get_wavelengths(obs_sd, ref_sat, glo_ch=tc.nav.glo_ch)
         ref_pt = gtsam.Point3(*rs[iu[ref_idx], :3])
         ref_base_pt = gtsam.Point3(*rsb[ir_map[ref_sat], :3])
+        pr_batches = {}  # f -> (ref_meas, [tgt_meas, ...])
         for j_idx in idx_sys:
             if j_idx == ref_idx:
                 continue
@@ -322,9 +340,9 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obs.S[iu[j_idx], f] if has_s_r else 0.0,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
-                sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
                 if sys_id == uGNSS.GLO:
+                    sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
                     glo_ch = tc.nav.glo_ch or {}
                     delta_ch = glo_ch.get(int(ref_sat), 0) - glo_ch.get(int(j_sat), 0)
                     key_cifb = _resolve_glo_code_ifb_key(ctx, f)
@@ -332,9 +350,15 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                         key_pose, key_cifb, *pr_obs, *sat_pts, tc.base_pt,
                         float(delta_ch), lever, tc.ecef_T_nav, cauchy_noise(sigma_pr)))
                 else:
-                    graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-                        key_pose, *pr_obs, *sat_pts, tc.base_pt, lever,
-                        tc.ecef_T_nav, cauchy_noise(sigma_pr)))
+                    if f not in pr_batches:
+                        sig_ref = sd_obs_sigma(tc, True, snrs[0], snrs[1], dt_s)
+                        ref_meas = gtsam.SingleDifferencePseudorangeMeasurement(
+                            pr_obs[0], pr_obs[1], ref_pt, ref_base_pt, sig_ref)
+                        pr_batches[f] = (ref_meas, [])
+                    sig_tgt = sd_obs_sigma(tc, True, snrs[2], snrs[3], dt_s)
+                    pr_batches[f][1].append(
+                        gtsam.SingleDifferencePseudorangeMeasurement(
+                            pr_obs[2], pr_obs[3], j_pt, j_base_pt, sig_tgt))
                 n_dd += 1
                 if obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0:
                     continue
@@ -371,6 +395,10 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     continue
                 n_dd += _build_cp_pair(
                     ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
+        for ref_meas, tgt_list in pr_batches.values():
+            graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
+                key_pose, tc.base_pt, lever, tc.ecef_T_nav,
+                ref_meas, tgt_list, pr_robust))
     for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
     tc._last_cp_factors = ctx.cp_factors

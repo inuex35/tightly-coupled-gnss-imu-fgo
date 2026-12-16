@@ -9,7 +9,7 @@ import scipy.sparse as sp
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
-from .ar import _LATTICE_NO_REDUCTION, _bootstrapped_sr, ffrt_ratio_threshold
+from .ar import ffrt_ratio_threshold
 from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
@@ -32,6 +32,17 @@ def _solve_chunk(chunk):
     return [_solve_one(a, Q) for a, Q in chunk]
 
 
+def _parallel_map(chunk_fn, items, workers=0):
+    """Run ``chunk_fn(chunk)`` serially or across worker processes."""
+    workers = workers or os.cpu_count() or 1
+    if workers <= 1 or len(items) < _MIN_PARALLEL:
+        return chunk_fn(items)
+    size = max(1, -(-len(items) // (4 * workers)))
+    chunks = [items[i:i + size] for i in range(0, len(items), size)]
+    with ProcessPoolExecutor(max_workers=workers) as ex:
+        return [r for part in ex.map(chunk_fn, chunks) for r in part]
+
+
 def lambda_batch(ahats, Qs, workers=0):
     """Integer LS for each (ahat, Q).
 
@@ -39,15 +50,7 @@ def lambda_batch(ahats, Qs, workers=0):
     s (nprob, 2) squared residuals (ratio = s[:, 1] / s[:, 0]), info 0 = ok.
     workers: processes to use; 0 = os.cpu_count(), 1 = serial.
     """
-    probs = list(zip(ahats, Qs))
-    workers = workers or os.cpu_count() or 1
-    if workers <= 1 or len(probs) < _MIN_PARALLEL:
-        out = _solve_chunk(probs)
-    else:
-        size = -(-len(probs) // (4 * workers))
-        chunks = [probs[i:i + size] for i in range(0, len(probs), size)]
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            out = [r for part in ex.map(_solve_chunk, chunks) for r in part]
+    out = _parallel_map(_solve_chunk, list(zip(ahats, Qs)), workers)
     best = [o[0] for o in out]
     second = [o[1] for o in out]
     s = np.array([o[2] for o in out], dtype=float).reshape(-1, 2)
@@ -247,7 +250,7 @@ def arc_covariances(graph, values, groups, n_ep, dims):
 def state_stds(graph, values, groups, n_ep, dims, mount_key):
     """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
     H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
-    m_cols = [col[mount_key] + i for i in range(3)]
+    m_cols = [col[mount_key] + i for i in range(2)]
     epoch_cols = {
         k: ([col[X(k)] + i for i in range(6)]
             + [col[V(k)] + i for i in range(3)]
@@ -263,7 +266,7 @@ def state_stds(graph, values, groups, n_ep, dims, mount_key):
         "vel_std": stds[:, 6:9],
         "bias_acc_std": stds[:, 9:12],
         "bias_gyro_std": stds[:, 12:15],
-        "mount_std_deg": np.rad2deg(stds[:, 15:18]),
+        "mount_std_deg": np.rad2deg(stds[:, 15:17]),
     }
 
 
@@ -301,17 +304,15 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
     try:
         lat = gtsam.Lattice.FromCovariance(
             np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
-        G3 = np.asarray(lat.lowerTriangular(), dtype=float)
         iZt = np.rint(lat.unimodularTransform()).T
         z = np.linalg.solve(iZt, np.asarray(a, float))
     except (np.linalg.LinAlgError, ValueError, RuntimeError):
         return None, None, 0.0
-    d = 1.0 / (np.diag(G3) ** 2)
     kmax = n - min_pairs
     k = 1
-    while k < kmax and _bootstrapped_sr(d[k:]) < par_p0:
+    while k < kmax and lat.bootstrappedSuccessRate(k) < par_p0:
         k += 1
-    if _bootstrapped_sr(d[k:]) < par_p0:
+    if lat.bootstrappedSuccessRate(k) < par_p0:
         return None, None, 0.0
     for _ in range(max_trials):
         if k > kmax:
@@ -320,8 +321,7 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
         if len(keep) < min_pairs:
             return None, None, 0.0
         try:
-            sub_lat = gtsam.Lattice(G3[k:, k:], _LATTICE_NO_REDUCTION)
-            kres = sub_lat.kClosestIntegers(z[k:], 2)
+            kres = lat.reducedSuffix(k).kClosestIntegers(z[k:], 2)
         except (np.linalg.LinAlgError, ValueError, RuntimeError):
             return None, None, 0.0
         sq = np.asarray(kres.squaredDistances, dtype=float)
@@ -360,14 +360,7 @@ def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
 
     if retry:
         tasks = [(a, Q, min_pairs, True) for _, a, Q in retry]
-        w = workers or os.cpu_count() or 1
-        if w <= 1 or len(tasks) < _MIN_PARALLEL:
-            par_out = _solve_partial_chunk(tasks)
-        else:
-            size = max(1, -(-len(tasks) // (4 * w)))
-            chunks = [tasks[j:j + size] for j in range(0, len(tasks), size)]
-            with ProcessPoolExecutor(max_workers=w) as ex:
-                par_out = [r for part in ex.map(_solve_partial_chunk, chunks) for r in part]
+        par_out = _parallel_map(_solve_partial_chunk, tasks, workers)
         for (i, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
             if keep is not None:
                 p = probs[i]

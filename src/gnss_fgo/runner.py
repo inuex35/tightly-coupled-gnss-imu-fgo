@@ -48,8 +48,9 @@ _log = logging.getLogger(__name__)
 
 def _record_marginal_stds(tc, new_est, key_idx, info):
     """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
+    pitch_yaw = np.asarray(new_est.atPoint2(tc.Mount(key_idx)), dtype=float)
     info['mount_rpy_deg'] = np.rad2deg(
-        new_est.atRot3(tc.Mount(key_idx)).rpy())
+        np.array([0.0, pitch_yaw[0], pitch_yaw[1]]))
     try:
         pcov_mat = tc.isam2.marginalCovariance(tc.Pose(key_idx))
         R_b2w = new_est.atPose3(tc.Pose(key_idx)).rotation().matrix()
@@ -101,6 +102,8 @@ def _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info):
     if tc.nav.smode == 4:
         info['lambda_correction'] = float(np.linalg.norm(fixed_pos[0:3] - float_antenna_ecef))
         return fixed_pos[0:3], 'FIX', n_fixed
+    if fixed_pos is not None:
+        return fixed_pos[0:3], 'FLT', 0
     return float_antenna_ecef, 'FLT', n_fixed
 
 
@@ -172,11 +175,11 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
         tc.Bias(0), bias0,
         gtsam.noiseModel.Diagonal.Sigmas(
             np.array([ba0_sigma, ba0_sigma, ba0_sigma, 0.01, 0.01, 0.01])))
-    mount0 = gtsam.Rot3()
+    mount0 = np.zeros(2)
     values.insert(tc.Mount(0), mount0)
-    graph.add(gtsam.PriorFactorRot3(
+    graph.add(gtsam.PriorFactorPoint2(
         tc.Mount(0), mount0,
-        gtsam.noiseModel.Diagonal.Sigmas(np.array([0.005, 0.03, 0.03]))))
+        gtsam.noiseModel.Isotropic.Sigma(2, 0.03)))
     return gtsam.NavState(pose0, np.zeros(3))
 
 
@@ -226,12 +229,12 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
             tc.Pose(key_idx - 1), tc.Vel(key_idx - 1),
             tc.Pose(key_idx), tc.Vel(key_idx),
             tc.Bias(key_idx - 1), tc.Bias(key_idx), pim))
-        mount_prev = estimate.atRot3(tc.Mount(key_idx - 1))
+        mount_prev = np.asarray(estimate.atPoint2(tc.Mount(key_idx - 1)), dtype=float)
         values.insert(tc.Mount(key_idx), mount_prev)
         rw = float(tc.cfg.nhc_calib_rw)
-        graph.add(gtsam.BetweenFactorRot3(
-            tc.Mount(key_idx - 1), tc.Mount(key_idx), gtsam.Rot3(),
-            gtsam.noiseModel.Diagonal.Sigmas(np.array([1e-6, rw, rw]))))
+        graph.add(gtsam.BetweenFactorPoint2(
+            tc.Mount(key_idx - 1), tc.Mount(key_idx), np.zeros(2),
+            gtsam.noiseModel.Isotropic.Sigma(2, rw)))
 
     # 2. Cycle-slip detection & predicted antenna ECEF
     info['nsat'] = ns

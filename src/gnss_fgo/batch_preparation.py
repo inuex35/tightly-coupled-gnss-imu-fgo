@@ -10,7 +10,7 @@ from cssrlib.gnss import rSigRnx, sat2prn, uGNSS, uTYP
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
-from .factors import _is_bds_geo, dd_snr_weight, ref_sat_var_proxy
+from .factors import dd_snr_weight, pick_ref_sat
 from .slip import detect_dop_slip, detect_gf_slip
 from .utils import auto_detect_signals_with_doppler, get_wavelengths
 
@@ -155,6 +155,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                 by_sys.setdefault(sys_, []).append(kk)
         used_now = []
         n_f = min(nav.nf, obs.P.shape[1], obsb.P.shape[1])
+        has_sr, has_sb = hasattr(obs, "S"), hasattr(obsb, "S")
         for sys_, ks in by_sys.items():
             for f in range(n_f):
                 if sys_ == uGNSS.GLO:
@@ -166,16 +167,13 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                                          obs.L[dd.iu[kk], f], obsb.L[dd.ir[kk], f])]
                 if len(ok) < 2:
                     continue
-                pool = [kk for kk in ok if not (sys_ == uGNSS.BDS and _is_bds_geo(int(dd.sat[kk])))] or ok
-                # Variance-based ref sat selection: σ² ∝ snr_var_scale(snr) / sin²(el)
-                has_s_r = hasattr(obs, "S")
-                has_s_b = hasattr(obsb, "S")
-                def ref_var(kk):
-                    s_r = obs.S[dd.iu[kk], f] if has_s_r else 0.0
-                    s_b = obsb.S[dd.ir[kk], f] if has_s_b else 0.0
-                    s_eff = min(s_r, s_b) if s_r > 0 and s_b > 0 else max(s_r, s_b)
-                    return ref_sat_var_proxy(dd.el[kk], s_eff)
-                ridx = min(pool, key=ref_var)
+                def _eff_snr(kk):
+                    s_r = obs.S[dd.iu[kk], f] if has_sr else 0.0
+                    s_b = obsb.S[dd.ir[kk], f] if has_sb else 0.0
+                    return min(s_r, s_b) if s_r > 0 and s_b > 0 else max(s_r, s_b)
+                ridx = pick_ref_sat(
+                    ok, sat_of=lambda kk: dd.sat[kk],
+                    el_of=lambda kk: dd.el[kk], snr_of=_eff_snr, sys_id=sys_)
                 sr, iur, irr = int(dd.sat[ridx]), dd.iu[ridx], dd.ir[ridx]
                 lam_r = get_wavelengths(obs, sr, glo_ch=nav.glo_ch)[f]
                 has_cp_r = (0.0 not in (obs.L[iur, f], obsb.L[irr, f])) and lam_r > 0.0
@@ -186,7 +184,6 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                     if kk == ridx:
                         continue
                     st, iut, irt = int(dd.sat[kk]), dd.iu[kk], dd.ir[kk]
-                    has_sr, has_sb = hasattr(obs, "S"), hasattr(obsb, "S")
                     snrs = (
                         obs.S[iur, f] if has_sr else 0.0,
                         obsb.S[irr, f] if has_sb else 0.0,
