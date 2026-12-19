@@ -64,11 +64,20 @@ def _unwhiten_sigmas(factor):
     return np.asarray(model.sigmas(), dtype=float)
 
 
+def _is_diagonal(factor):
+    model = factor.noiseModel()
+    robust_base = getattr(model, 'noise', None)
+    if callable(robust_base):
+        model = model.noise()
+    return isinstance(model, gtsam.noiseModel.Diagonal)
+
+
 def jacobian_errors(factor, values, eps=1e-3):
-    """Max |analytic - numeric| per variable (unwhitened for NoiseModelFactor,
-    whitened via linearize().jacobian() for general NonlinearFactor)."""
-    has_noise_model = hasattr(factor, "noiseModel") and hasattr(factor, "unwhitenedError")
-    sig = _unwhiten_sigmas(factor) if has_noise_model else None
+    """Max |analytic - numeric| per variable (unwhitened for Diagonal NoiseModelFactor,
+    whitened via linearize().jacobian() for general/correlated factors)."""
+    use_unwhitened = (hasattr(factor, "noiseModel") and hasattr(factor, "unwhitenedError")
+                      and _is_diagonal(factor))
+    sig = _unwhiten_sigmas(factor) if use_unwhitened else None
     A, _ = factor.linearize(values).jacobian()
     keys = list(factor.keys())
     errs = {}
@@ -82,7 +91,7 @@ def jacobian_errors(factor, values, eps=1e-3):
             step = np.zeros(d); step[i] = eps
             vp = _replace(values, key, _perturb(val, step))
             vm = _replace(values, key, _perturb(val, -step))
-            if has_noise_model:
+            if use_unwhitened:
                 J_num[:, i] = (factor.unwhitenedError(vp)
                                - factor.unwhitenedError(vm)) / (2 * eps)
             else:

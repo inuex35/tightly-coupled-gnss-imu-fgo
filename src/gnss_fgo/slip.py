@@ -112,14 +112,22 @@ def detect_postfit_slips(tc, est, cp_factors):
     jumps, the reference arc is blamed. A jump is reset only when the same k
     is seen on two consecutive epochs (a single epoch is left to the M-estimator).
     """
-    jumps, groups = {}, {}
-    for ref_sat, j_sat, f, lam, sigma, factor in cp_factors:
+    jumps, groups, err_cache = {}, {}, {}
+    for entry in cp_factors:
+        ref_sat, j_sat, f, lam, sigma, factor = entry[:6]
+        row_idx = entry[6] if len(entry) > 6 else 0
         if lam <= 0.0:
             continue
-        try:
-            res = float(factor.unwhitenedError(est)[0])
-        except RuntimeError:
+        fid = id(factor)
+        if fid not in err_cache:
+            try:
+                err_cache[fid] = factor.unwhitenedError(est)
+            except RuntimeError:
+                err_cache[fid] = None
+        err = err_cache[fid]
+        if err is None or row_idx >= len(err):
             continue
+        res = float(err[row_idx])
         groups.setdefault((ref_sat, f), []).append(
             (j_sat, integer_jump(res, lam, sigma)))
     for (ref_sat, f), items in groups.items():

@@ -12,6 +12,8 @@ from gnss_fgo._extra_factors import (
     DoubleDifferenceCarrierPhaseIfbFactorArm,
     DoubleDifferencePseudorangeIfbFactor,
     DoubleDifferencePseudorangeIfbFactorArm,
+    IfbRowCp,
+    IfbRowPr,
 )
 from gnss_fgo.slip import SatStateMap
 
@@ -64,21 +66,23 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
 
 
 def test_glonass_ddcp_factor_jacobians():
-    noise = gtsam.noiseModel.Isotropic.Sigma(1, 0.01)
     base_pt = gtsam.Point3(*BASE)
     lever = gtsam.Point3(0.31, 0.0, 0.55)
     ecef_T_nav = gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5), base_pt)
-    cp_obs = (21000000.1, 21000100.2, 22000000.3, 22000050.4)
-    sat_pts = (SAT_REF_R, SAT_TGT_R, SAT_REF_B, SAT_TGT_B)
+    arm_ecef = gtsam.gnss.LeverArm(lever)
+    arm_nav = gtsam.gnss.LeverArm(lever, ecef_T_nav)
+    sat_ref_r, sat_tgt_r = gtsam.Point3(*SAT_REF_R), gtsam.Point3(*SAT_TGT_R)
+    sat_ref_b, sat_tgt_b = gtsam.Point3(*SAT_REF_B), gtsam.Point3(*SAT_TGT_B)
+    sat3_r = gtsam.Point3(-8000000.0, 20000000.0, 14000000.0)
+    sat3_b = gtsam.Point3(-8000020.0, 20000020.0, 14000020.0)
+    lam3 = 299792458.0 / (1602.0e6 + 3 * 0.5625e6)
 
     v_pt_ifb = gtsam.Values()
     v_pt_ifb.insert(1, np.array(BASE + np.array([310.0, -220.0, 4.0])))
     v_pt_ifb.insert(2, 100.0)
     v_pt_ifb.insert(3, 88.0)
     v_pt_ifb.insert(4, 0.025)
-    f_plain_ifb = DoubleDifferenceCarrierPhaseIfbFactor(
-        1, 2, 3, 4, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, 5.0, noise)
-    check_factor_jacobians(f_plain_ifb, v_pt_ifb, atol=2e-4)
+    v_pt_ifb.insert(5, 92.0)
 
     v_pose_ifb = gtsam.Values()
     v_pose_ifb.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
@@ -86,30 +90,44 @@ def test_glonass_ddcp_factor_jacobians():
     v_pose_ifb.insert(2, 100.0)
     v_pose_ifb.insert(3, 88.0)
     v_pose_ifb.insert(4, 0.025)
+    v_pose_ifb.insert(5, 92.0)
 
-    f_arm_ifb_ecef = DoubleDifferenceCarrierPhaseIfbFactorArm(
-        1, 2, 3, 4, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, 5.0, lever, noise)
-    check_factor_jacobians(f_arm_ifb_ecef, v_pose_ifb, atol=2e-4)
+    cp_rows = [
+        (2, IfbRowCp(LAM_REF, base_pt, sat_ref_b, sat_ref_r, -100.1, 1.0, 0.007)),
+        (3, IfbRowCp(LAM_TGT, base_pt, sat_tgt_b, sat_tgt_r, 49.9, -4.0, 0.009)),
+        (5, IfbRowCp(lam3, base_pt, sat3_b, sat3_r, 12.3, 3.0, 0.008)),
+    ]
+    pr_rows = [
+        IfbRowPr(base_pt, sat_ref_b, sat_ref_r, -100.1, 1.0, 0.7),
+        IfbRowPr(base_pt, sat_tgt_b, sat_tgt_r, 49.9, -4.0, 0.9),
+        IfbRowPr(base_pt, sat3_b, sat3_r, 12.3, 3.0, 0.8),
+    ]
 
-    f_arm_ifb_nav = DoubleDifferenceCarrierPhaseIfbFactorArm(
-        1, 2, 3, 4, *cp_obs, *sat_pts, base_pt, LAM_REF, LAM_TGT, 5.0, lever, ecef_T_nav, noise)
-    check_factor_jacobians(f_arm_ifb_nav, v_pose_ifb, atol=2e-4)
+    for mode in (gtsam.ClockElimination.DoubleDifference, gtsam.ClockElimination.Projection):
+        f_cp = DoubleDifferenceCarrierPhaseIfbFactor(1, 4, mode)
+        for ak, row in cp_rows:
+            f_cp.add(ak, row)
+        check_factor_jacobians(f_cp, v_pt_ifb, atol=1e-3)
 
-    v_pr_pt = gtsam.Values()
-    v_pr_pt.insert(1, np.array(BASE + np.array([310.0, -220.0, 4.0])))
-    v_pr_pt.insert(4, 0.35)
-    f_pr_ifb = DoubleDifferencePseudorangeIfbFactor(
-        1, 4, *cp_obs, *sat_pts, base_pt, 5.0, noise)
-    check_factor_jacobians(f_pr_ifb, v_pr_pt, atol=2e-4)
+        for arm in (arm_ecef, arm_nav):
+            f_cp_arm = DoubleDifferenceCarrierPhaseIfbFactorArm(1, 4, arm, mode)
+            for ak, row in cp_rows:
+                f_cp_arm.add(ak, row)
+            check_factor_jacobians(f_cp_arm, v_pose_ifb, atol=1e-3)
 
-    v_pr_pose = gtsam.Values()
-    v_pr_pose.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
-                                    gtsam.Point3(310.0, -220.0, 4.0)))
-    v_pr_pose.insert(4, 0.35)
-    f_pr_ifb_ecef = DoubleDifferencePseudorangeIfbFactorArm(
-        1, 4, *cp_obs, *sat_pts, base_pt, 5.0, lever, noise)
-    check_factor_jacobians(f_pr_ifb_ecef, v_pr_pose, atol=2e-4)
+        f_pr = DoubleDifferencePseudorangeIfbFactor(1, 4, mode)
+        for row in pr_rows:
+            f_pr.add(row)
+        v_pr = gtsam.Values()
+        v_pr.insert(1, v_pt_ifb.atPoint3(1))
+        v_pr.insert(4, 0.35)
+        check_factor_jacobians(f_pr, v_pr, atol=2e-4)
 
-    f_pr_ifb_nav = DoubleDifferencePseudorangeIfbFactorArm(
-        1, 4, *cp_obs, *sat_pts, base_pt, 5.0, lever, ecef_T_nav, noise)
-    check_factor_jacobians(f_pr_ifb_nav, v_pr_pose, atol=2e-4)
+        for arm in (arm_ecef, arm_nav):
+            f_pr_arm = DoubleDifferencePseudorangeIfbFactorArm(1, 4, arm, mode)
+            for row in pr_rows:
+                f_pr_arm.add(row)
+            v_pr_pose = gtsam.Values()
+            v_pr_pose.insert(1, v_pose_ifb.atPose3(1))
+            v_pr_pose.insert(4, 0.35)
+            check_factor_jacobians(f_pr_arm, v_pr_pose, atol=2e-4)

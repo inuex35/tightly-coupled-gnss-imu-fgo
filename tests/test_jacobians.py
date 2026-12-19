@@ -45,7 +45,7 @@ def test_cpp_ddcp_factor():
         21000000.1, 21000100.2, 22000000.3, 22000050.4,
         sat_ref, sat_j, sat_ref_b, sat_j_b,
         gtsam.Point3(*BASE), 0.1903,
-        gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE), noise)
+        gtsam.gnss.LeverArm(gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE)), noise)
     v = gtsam.Values()
     v.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
                             gtsam.Point3(310.0, -220.0, 4.0)))
