@@ -2,101 +2,183 @@
 
 #include <gtsam/geometry/Point3.h>
 #include <gtsam/geometry/Pose3.h>
+#include <gtsam/linear/JacobianFactor.h>
+#include <gtsam/navigation/GnssBatchNoise.h>
 #include <gtsam/navigation/GnssCommon.h>
+#include <gtsam/navigation/GnssMeasurementFactor.h>
 #include <gtsam/navigation/GnssModels.h>
-#include <gtsam/nonlinear/NoiseModelFactorN.h>
+#include <gtsam/nonlinear/NonlinearFactor.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace gnss_fgo {
 namespace detail {
 
-struct DdGeometry {
-  gtsam::gnss::SingleDifference ref, target;
-  double observed = 0.0;
+using gtsam::gnss::ArmStorage;
+using gtsam::gnss::BatchKeySlots;
+using gtsam::gnss::ClockElimination;
+using gtsam::gnss::DifferencedCarrierPhase;
+using gtsam::gnss::DifferencedPseudorange;
+using gtsam::gnss::LeverArm;
+using gtsam::gnss::PositionState;
+using gtsam::gnss::projectClock;
+using gtsam::gnss::sharedReferenceNoise;
 
-  DdGeometry() = default;
-  DdGeometry(double rovRef, double baseRef, double rovTgt, double baseTgt,
-             const gtsam::Point3& satRefRov, const gtsam::Point3& satTgtRov,
-             const gtsam::Point3& satRefBase, const gtsam::Point3& satTgtBase,
-             const gtsam::Point3& basePos)
-      : ref(satRefRov, satRefBase, basePos),
-        target(satTgtRov, satTgtBase, basePos),
-        observed((rovRef - baseRef) - (rovTgt - baseTgt)) {}
+struct IfbRowPr {
+  DifferencedPseudorange model;
+  double measured = 0.0;
+  double biasScale = 0.0;
+  double sigma = 1.0;
 
-  double residual(const gtsam::Point3& rcv,
-                  gtsam::OptionalJacobian<1, 3> H = {}) const {
-    if (!H) return ref(rcv) - target(rcv) - observed;
-    gtsam::Matrix13 Href, Htgt;
-    const double val = ref(rcv, &Href) - target(rcv, &Htgt) - observed;
-    *H = Href - Htgt;
-    return val;
-  }
-
-  bool equals(const DdGeometry& o, double tol) const {
-    return std::abs(observed - o.observed) < tol &&
-           std::abs(ref.baseRange - o.ref.baseRange) < tol &&
-           std::abs(target.baseRange - o.target.baseRange) < tol &&
-           gtsam::traits<gtsam::Point3>::Equals(ref.satelliteAtRover,
-                                                o.ref.satelliteAtRover, tol) &&
-           gtsam::traits<gtsam::Point3>::Equals(
-               target.satelliteAtRover, o.target.satelliteAtRover, tol);
-  }
+  IfbRowPr() = default;
+  IfbRowPr(const gtsam::Point3& basePos, const gtsam::Point3& satAtBase,
+           const gtsam::Point3& satAtRover, double measured, double biasScale,
+           double sigma)
+      : model(basePos, satAtBase, satAtRover),
+        measured(measured),
+        biasScale(biasScale),
+        sigma(sigma) {}
 };
 
-template <typename Derived, bool Arm, typename... ExtraArgs>
-class DdIfbBase
-    : public gtsam::NoiseModelFactorN<gtsam::gnss::PositionState<Arm>,
-                                      ExtraArgs...>,
-      protected gtsam::gnss::ArmStorage<Arm> {
- protected:
-  using State = gtsam::gnss::PositionState<Arm>;
-  using Base = gtsam::NoiseModelFactorN<State, ExtraArgs...>;
-  DdGeometry dd_;
-  double deltaChannel_ = 0.0;
+struct IfbRowCp {
+  DifferencedCarrierPhase model;
+  double measured = 0.0;
+  double biasScale = 0.0;
+  double sigma = 1.0;
 
-  double evalState(const State& s, gtsam::OptionalMatrixType H) const {
-    if constexpr (Arm) {
-      gtsam::Matrix36 Dpose;
-      const gtsam::Point3 ant = this->arm_(s, H ? &Dpose : nullptr);
-      gtsam::Matrix13 Hant;
-      const double r = dd_.residual(ant, H ? &Hant : nullptr);
-      if (H) *H = Hant * Dpose;
-      return r;
+  IfbRowCp() = default;
+  IfbRowCp(double wavelength, const gtsam::Point3& basePos,
+           const gtsam::Point3& satAtBase, const gtsam::Point3& satAtRover,
+           double measured, double biasScale, double sigma)
+      : model(wavelength, basePos, satAtBase, satAtRover),
+        measured(measured),
+        biasScale(biasScale),
+        sigma(sigma) {}
+};
+
+inline bool sameRange(const gtsam::gnss::detail::DifferencedRange& a,
+                      const gtsam::gnss::detail::DifferencedRange& b,
+                      double tol) {
+  return std::abs(a.baseRange - b.baseRange) < tol &&
+         gtsam::traits<gtsam::Point3>::Equals(a.satelliteAtRover,
+                                              b.satelliteAtRover, tol);
+}
+
+inline bool sameRow(const IfbRowPr& a, const IfbRowPr& b, double tol) {
+  return sameRange(a.model, b.model, tol) &&
+         std::abs(a.measured - b.measured) < tol &&
+         std::abs(a.biasScale - b.biasScale) < tol &&
+         std::abs(a.sigma - b.sigma) < tol;
+}
+
+inline bool sameRow(const IfbRowCp& a, const IfbRowCp& b, double tol) {
+  return sameRange(a.model.range, b.model.range, tol) &&
+         std::abs(a.model.wavelength - b.model.wavelength) < tol &&
+         std::abs(a.measured - b.measured) < tol &&
+         std::abs(a.biasScale - b.biasScale) < tol &&
+         std::abs(a.sigma - b.sigma) < tol;
+}
+
+/// Batched clock-eliminating DD factor with a shared linear bias term
+/// (``biasScale * bias``) on top of GTSAM PR #3030's NoiseModelFactor +
+/// BatchKeySlots architecture.
+///
+/// Key layout:
+///   HasAmb == false: [ stateKey (Point3/Pose3), biasKey ]
+///   HasAmb == true:  [ stateKey (Point3/Pose3), biasKey, amb_0, amb_1, ... ]
+template <typename Derived, typename Row, bool Arm, bool HasAmb>
+class ClockEliminatingIfbBatch : public gtsam::NoiseModelFactor,
+                                 protected ArmStorage<Arm> {
+ protected:
+  using State = PositionState<Arm>;
+  using Robust = gtsam::noiseModel::mEstimator::Base::shared_ptr;
+  using Slots = BatchKeySlots<HasAmb ? 1 : 0>;
+  static constexpr size_t kShared = 2;
+  static constexpr Eigen::Index kStateDim = Arm ? 6 : 3;
+
+  ClockElimination mode_ = ClockElimination::DoubleDifference;
+  Robust robust_;
+  std::vector<Row> rows_;
+  Slots slots_;
+
+  void updateNoise() {
+    const size_t n = rows_.size();
+    if (mode_ == ClockElimination::DoubleDifference) {
+      if (n < 2) {
+        this->noiseModel_.reset();
+        return;
+      }
+      gtsam::Vector targetSigmas(static_cast<Eigen::Index>(n - 1));
+      for (size_t i = 1; i < n; ++i) {
+        targetSigmas(static_cast<Eigen::Index>(i - 1)) = rows_[i].sigma;
+      }
+      this->noiseModel_ =
+          sharedReferenceNoise(rows_[0].sigma, targetSigmas, robust_);
     } else {
-      gtsam::Matrix13 Hpos;
-      const double r = dd_.residual(s, H ? &Hpos : nullptr);
-      if (H) *H = Hpos;
-      return r;
+      if (n < 1) {
+        this->noiseModel_.reset();
+        return;
+      }
+      auto unit = gtsam::noiseModel::Unit::Create(n);
+      this->noiseModel_ =
+          robust_ ? gtsam::SharedNoiseModel(
+                        gtsam::noiseModel::Robust::Create(robust_, unit))
+                  : gtsam::SharedNoiseModel(unit);
     }
   }
 
-  bool baseEquals(const Derived& e, double tol) const {
-    if (!Base::equals(e, tol) || !dd_.equals(e.dd_, tol) ||
-        std::abs(deltaChannel_ - e.deltaChannel_) >= tol) {
-      return false;
+  gtsam::Point3 antenna(const State& s, gtsam::Matrix36* Dpose) const {
+    if constexpr (Arm) {
+      return this->arm_(s, Dpose);
+    } else {
+      return s;
     }
-    if constexpr (Arm) return this->arm_.equals(e.arm_, tol);
-    return true;
+  }
+
+  double evalRow(size_t i, const gtsam::Point3& ant, double bias,
+                 const gtsam::Values& values, gtsam::Matrix13* Hant) const {
+    const auto& row = rows_[i];
+    if constexpr (HasAmb) {
+      const double amb = values.at<double>(this->keys_[slots_.column(kShared, i, 0)]);
+      return row.model(ant, amb, Hant) + row.biasScale * bias - row.measured;
+    } else {
+      return row.model(ant, Hant) + row.biasScale * bias - row.measured;
+    }
+  }
+
+  void appendRow(const Row& row, gtsam::Key ambKey = 0) {
+    if (!(row.sigma > 0.0) || !std::isfinite(row.sigma)) {
+      throw std::invalid_argument("IFB observation sigma must be finite and > 0");
+    }
+    if constexpr (HasAmb) {
+      slots_.append(this->keys_, kShared, {ambKey});
+    }
+    rows_.push_back(row);
+    updateNoise();
   }
 
  public:
-  using Base::evaluateError;
   using shared_ptr = std::shared_ptr<Derived>;
 
-  DdIfbBase() = default;
+  ClockEliminatingIfbBatch() = default;
 
-  template <typename... KeyArgs>
-  DdIfbBase(const gtsam::SharedNoiseModel& model, DdGeometry dd,
-            double deltaChannel, const gtsam::gnss::ArmStorage<Arm>& arm,
-            KeyArgs... keys)
-      : Base(model, keys...),
-        gtsam::gnss::ArmStorage<Arm>(arm),
-        dd_(std::move(dd)),
-        deltaChannel_(deltaChannel) {}
+  ClockEliminatingIfbBatch(gtsam::Key stateKey, gtsam::Key biasKey,
+                           ClockElimination mode = ClockElimination::DoubleDifference,
+                           const Robust& robust = nullptr,
+                           const ArmStorage<Arm>& arm = {})
+      : gtsam::NoiseModelFactor(nullptr, gtsam::KeyVector{stateKey, biasKey}),
+        ArmStorage<Arm>(arm),
+        mode_(mode),
+        robust_(robust) {}
+
+  ClockElimination clockElimination() const { return mode_; }
+  size_t numRows() const { return rows_.size(); }
 
   gtsam::NonlinearFactor::shared_ptr clone() const override {
     return std::make_shared<Derived>(*static_cast<const Derived*>(this));
@@ -105,82 +187,120 @@ class DdIfbBase
   void print(const std::string& s = "",
              const gtsam::KeyFormatter& kf =
                  gtsam::DefaultKeyFormatter) const override {
-    std::cout << (s.empty() ? "" : s + " ") << Derived::kName << "\n";
-    Base::print("", kf);
+    std::cout << (s.empty() ? "" : s + " ") << Derived::kName
+              << " (rows=" << rows_.size() << ")\n";
+    gtsam::NoiseModelFactor::print("", kf);
   }
 
-  double deltaChannel() const { return deltaChannel_; }
+  bool equals(const gtsam::NonlinearFactor& expected,
+              double tol = 1e-9) const override {
+    const auto* e = dynamic_cast<const Derived*>(&expected);
+    if (!e || !gtsam::NoiseModelFactor::equals(*e, tol) || mode_ != e->mode_ ||
+        !gtsam::gnss::robustEquals(robust_, e->robust_, tol) ||
+        rows_.size() != e->rows_.size()) {
+      return false;
+    }
+    if constexpr (Arm) {
+      if (!this->arm_.equals(e->arm_, tol)) return false;
+    }
+    if constexpr (HasAmb) {
+      if (!(slots_ == e->slots_)) return false;
+    }
+    for (size_t i = 0; i < rows_.size(); ++i) {
+      if (!sameRow(rows_[i], e->rows_[i], tol)) return false;
+    }
+    return true;
+  }
+
+  gtsam::Vector unwhitenedError(
+      const gtsam::Values& values,
+      gtsam::OptionalMatrixVecType H = nullptr) const override {
+    const size_t n = rows_.size();
+    const bool isDD = (mode_ == ClockElimination::DoubleDifference);
+    const size_t m = isDD ? (n < 2 ? 0 : n - 1) : n;
+    if (m == 0) return gtsam::Vector(0);
+
+    const State state = values.at<State>(this->keys_[0]);
+    const double bias = values.at<double>(this->keys_[1]);
+    gtsam::Matrix36 Dpose;
+    const gtsam::Point3 ant = antenna(state, H ? &Dpose : nullptr);
+
+    const size_t nKeys = this->keys_.size();
+    if (H) {
+      H->resize(nKeys);
+      for (size_t k = 0; k < nKeys; ++k) {
+        (*H)[k] = gtsam::Matrix::Zero(
+            static_cast<Eigen::Index>(m),
+            static_cast<Eigen::Index>(k == 0 ? kStateDim : 1));
+      }
+    }
+
+    gtsam::Vector err(static_cast<Eigen::Index>(m));
+    if (isDD) {
+      gtsam::Matrix13 Href;
+      const double rRef = evalRow(0, ant, bias, values, H ? &Href : nullptr);
+      const double dcRef = rows_[0].biasScale;
+      for (size_t i = 1; i < n; ++i) {
+        const Eigen::Index r = static_cast<Eigen::Index>(i - 1);
+        gtsam::Matrix13 Htgt;
+        const double rTgt = evalRow(i, ant, bias, values, H ? &Htgt : nullptr);
+        err(r) = rRef - rTgt;
+        if (H) {
+          if constexpr (Arm) {
+            (*H)[0].block<1, 6>(r, 0) = (Href - Htgt) * Dpose;
+          } else {
+            (*H)[0].block<1, 3>(r, 0) = Href - Htgt;
+          }
+          (*H)[1](r, 0) = dcRef - rows_[i].biasScale;
+          if constexpr (HasAmb) {
+            (*H)[slots_.column(kShared, 0, 0)](r, 0) += rows_[0].model.wavelength;
+            (*H)[slots_.column(kShared, i, 0)](r, 0) -= rows_[i].model.wavelength;
+          }
+        }
+      }
+    } else {
+      // Projection mode: whiten by 1/sigma_i and project out shared clock.
+      gtsam::Vector invSig(static_cast<Eigen::Index>(n));
+      for (size_t i = 0; i < n; ++i) {
+        const Eigen::Index r = static_cast<Eigen::Index>(i);
+        const double inv = 1.0 / rows_[i].sigma;
+        invSig(r) = inv;
+        gtsam::Matrix13 Hant;
+        err(r) = inv * evalRow(i, ant, bias, values, H ? &Hant : nullptr);
+        if (H) {
+          if constexpr (Arm) {
+            (*H)[0].block<1, 6>(r, 0) = inv * (Hant * Dpose);
+          } else {
+            (*H)[0].block<1, 3>(r, 0) = inv * Hant;
+          }
+          (*H)[1](r, 0) = inv * rows_[i].biasScale;
+          if constexpr (HasAmb) {
+            (*H)[slots_.column(kShared, i, 0)](r, 0) +=
+                inv * rows_[i].model.wavelength;
+          }
+        }
+      }
+      projectClock(err, invSig);
+      if (H) {
+        for (size_t k = 0; k < nKeys; ++k) {
+          projectClock((*H)[k], invSig);
+        }
+      }
+    }
+    return err;
+  }
 };
 
 }  // namespace detail
 
-/// Two-wavelength DDCP factor with linear inter-frequency bias (IFB).
-template <bool Arm = false>
-class DoubleDifferenceCarrierPhaseIfbFactorT
-    : public detail::DdIfbBase<DoubleDifferenceCarrierPhaseIfbFactorT<Arm>, Arm,
-                               double, double, double> {
-  using Base = detail::DdIfbBase<DoubleDifferenceCarrierPhaseIfbFactorT<Arm>,
-                                 Arm, double, double, double>;
-  double lamRef_ = 0.0, lamTarget_ = 0.0;
-
- public:
-  static constexpr const char* kName =
-      Arm ? "DoubleDifferenceCarrierPhaseIfbFactorArm"
-          : "DoubleDifferenceCarrierPhaseIfbFactor";
-
-  DoubleDifferenceCarrierPhaseIfbFactorT() = default;
-  DoubleDifferenceCarrierPhaseIfbFactorT(
-      gtsam::Key stateKey, gtsam::Key ambRefKey, gtsam::Key ambTargetKey,
-      gtsam::Key ifbKey, double cpRovRef, double cpBaseRef, double cpRovTgt,
-      double cpBaseTgt, const gtsam::Point3& satRefRov,
-      const gtsam::Point3& satTgtRov, const gtsam::Point3& satRefBase,
-      const gtsam::Point3& satTgtBase, const gtsam::Point3& basePos,
-      double lamRef, double lamTarget, double deltaChannel,
-      const gtsam::SharedNoiseModel& model,
-      const gtsam::gnss::ArmStorage<Arm>& arm = {})
-      : Base(model,
-             detail::DdGeometry(cpRovRef, cpBaseRef, cpRovTgt, cpBaseTgt,
-                                satRefRov, satTgtRov, satRefBase, satTgtBase,
-                                basePos),
-             deltaChannel, arm, stateKey, ambRefKey, ambTargetKey, ifbKey),
-        lamRef_(lamRef),
-        lamTarget_(lamTarget) {}
-
-  bool equals(const gtsam::NonlinearFactor& expected,
-              double tol = 1e-9) const override {
-    const auto* e =
-        dynamic_cast<const DoubleDifferenceCarrierPhaseIfbFactorT*>(&expected);
-    return e && this->baseEquals(*e, tol) &&
-           std::abs(lamRef_ - e->lamRef_) < tol &&
-           std::abs(lamTarget_ - e->lamTarget_) < tol;
-  }
-
-  gtsam::Vector evaluateError(
-      const typename Base::State& state, const double& ambRef,
-      const double& ambTarget, const double& ifb,
-      gtsam::OptionalMatrixType Hstate = nullptr,
-      gtsam::OptionalMatrixType HambRef = nullptr,
-      gtsam::OptionalMatrixType HambTarget = nullptr,
-      gtsam::OptionalMatrixType Hifb = nullptr) const override {
-    const double r = this->evalState(state, Hstate);
-    if (HambRef) *HambRef = gtsam::Matrix11::Constant(lamRef_);
-    if (HambTarget) *HambTarget = gtsam::Matrix11::Constant(-lamTarget_);
-    if (Hifb) *Hifb = gtsam::Matrix11::Constant(this->deltaChannel_);
-    return gtsam::Vector1(r + lamRef_ * ambRef - lamTarget_ * ambTarget +
-                          this->deltaChannel_ * ifb);
-  }
-
-  double lamRef() const { return lamRef_; }
-  double lamTarget() const { return lamTarget_; }
-};
-
-/// DDPR factor with linear inter-frequency bias (IFB).
+/// Batched DDPR factor with shared linear bias (IFB/ISB).
 template <bool Arm = false>
 class DoubleDifferencePseudorangeIfbFactorT
-    : public detail::DdIfbBase<DoubleDifferencePseudorangeIfbFactorT<Arm>, Arm,
-                               double> {
-  using Base = detail::DdIfbBase<DoubleDifferencePseudorangeIfbFactorT<Arm>,
-                                 Arm, double>;
+    : public detail::ClockEliminatingIfbBatch<
+          DoubleDifferencePseudorangeIfbFactorT<Arm>, detail::IfbRowPr, Arm,
+          false> {
+  using Base = detail::ClockEliminatingIfbBatch<
+      DoubleDifferencePseudorangeIfbFactorT<Arm>, detail::IfbRowPr, Arm, false>;
 
  public:
   static constexpr const char* kName =
@@ -189,42 +309,52 @@ class DoubleDifferencePseudorangeIfbFactorT
 
   DoubleDifferencePseudorangeIfbFactorT() = default;
   DoubleDifferencePseudorangeIfbFactorT(
-      gtsam::Key stateKey, gtsam::Key ifbKey, double prRovRef, double prBaseRef,
-      double prRovTgt, double prBaseTgt, const gtsam::Point3& satRefRov,
-      const gtsam::Point3& satTgtRov, const gtsam::Point3& satRefBase,
-      const gtsam::Point3& satTgtBase, const gtsam::Point3& basePos,
-      double deltaChannel, const gtsam::SharedNoiseModel& model,
+      gtsam::Key stateKey, gtsam::Key biasKey,
+      gtsam::gnss::ClockElimination mode =
+          gtsam::gnss::ClockElimination::DoubleDifference,
+      const typename Base::Robust& robust = nullptr,
       const gtsam::gnss::ArmStorage<Arm>& arm = {})
-      : Base(model,
-             detail::DdGeometry(prRovRef, prBaseRef, prRovTgt, prBaseTgt,
-                                satRefRov, satTgtRov, satRefBase, satTgtBase,
-                                basePos),
-             deltaChannel, arm, stateKey, ifbKey) {}
+      : Base(stateKey, biasKey, mode, robust, arm) {}
 
-  bool equals(const gtsam::NonlinearFactor& expected,
-              double tol = 1e-9) const override {
-    const auto* e =
-        dynamic_cast<const DoubleDifferencePseudorangeIfbFactorT*>(&expected);
-    return e && this->baseEquals(*e, tol);
-  }
+  void add(const detail::IfbRowPr& row) { this->appendRow(row); }
+};
 
-  gtsam::Vector evaluateError(
-      const typename Base::State& state, const double& ifb,
-      gtsam::OptionalMatrixType Hstate = nullptr,
-      gtsam::OptionalMatrixType Hifb = nullptr) const override {
-    const double r = this->evalState(state, Hstate);
-    if (Hifb) *Hifb = gtsam::Matrix11::Constant(this->deltaChannel_);
-    return gtsam::Vector1(r + this->deltaChannel_ * ifb);
+/// Batched two-wavelength DDCP factor with shared linear bias (IFB/ISB)
+/// and dynamic ambiguity keys via BatchKeySlots.
+template <bool Arm = false>
+class DoubleDifferenceCarrierPhaseIfbFactorT
+    : public detail::ClockEliminatingIfbBatch<
+          DoubleDifferenceCarrierPhaseIfbFactorT<Arm>, detail::IfbRowCp, Arm,
+          true> {
+  using Base = detail::ClockEliminatingIfbBatch<
+      DoubleDifferenceCarrierPhaseIfbFactorT<Arm>, detail::IfbRowCp, Arm, true>;
+
+ public:
+  static constexpr const char* kName =
+      Arm ? "DoubleDifferenceCarrierPhaseIfbFactorArm"
+          : "DoubleDifferenceCarrierPhaseIfbFactor";
+
+  DoubleDifferenceCarrierPhaseIfbFactorT() = default;
+  DoubleDifferenceCarrierPhaseIfbFactorT(
+      gtsam::Key stateKey, gtsam::Key biasKey,
+      gtsam::gnss::ClockElimination mode =
+          gtsam::gnss::ClockElimination::DoubleDifference,
+      const typename Base::Robust& robust = nullptr,
+      const gtsam::gnss::ArmStorage<Arm>& arm = {})
+      : Base(stateKey, biasKey, mode, robust, arm) {}
+
+  void add(gtsam::Key ambKey, const detail::IfbRowCp& row) {
+    this->appendRow(row, ambKey);
   }
 };
 
-using DoubleDifferenceCarrierPhaseIfbFactor =
-    DoubleDifferenceCarrierPhaseIfbFactorT<false>;
-using DoubleDifferenceCarrierPhaseIfbFactorArm =
-    DoubleDifferenceCarrierPhaseIfbFactorT<true>;
 using DoubleDifferencePseudorangeIfbFactor =
     DoubleDifferencePseudorangeIfbFactorT<false>;
 using DoubleDifferencePseudorangeIfbFactorArm =
     DoubleDifferencePseudorangeIfbFactorT<true>;
+using DoubleDifferenceCarrierPhaseIfbFactor =
+    DoubleDifferenceCarrierPhaseIfbFactorT<false>;
+using DoubleDifferenceCarrierPhaseIfbFactorArm =
+    DoubleDifferenceCarrierPhaseIfbFactorT<true>;
 
 }  // namespace gnss_fgo

@@ -22,7 +22,7 @@ def _build_pose3_ddcp_problem():
         kx, k0, k1, 0.19 * 100.0, 0.0, 0.19 * 103.0, 0.0,
         gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(1.5e7, 0.0, 1.5e7),
         gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(1.5e7, 0.0, 1.5e7),
-        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.Point3(0.0, 0.0, 0.0),
+        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.gnss.LeverArm(gtsam.Point3(0.0, 0.0, 0.0)),
         gtsam.noiseModel.Isotropic.Sigma(1, 0.005),
     ))
     init = gtsam.Values()
@@ -97,7 +97,7 @@ def test_isam2_large_unrelinearized_delta_uses_linearization_tangent_space():
         kx, k0, k1, 0.0, 0.0, 0.19 * 1.0, 0.0,
         gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 2.0e7, 0.0),
         gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 2.0e7, 0.0),
-        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.Point3(0.0, 0.0, 0.3),
+        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.gnss.LeverArm(gtsam.Point3(0.0, 0.0, 0.3)),
         gtsam.noiseModel.Isotropic.Sigma(1, 0.002),
     ))
     fg.addPriorDouble(k1, 0.6, gtsam.noiseModel.Isotropic.Sigma(1, 0.5))

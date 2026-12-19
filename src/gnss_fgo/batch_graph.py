@@ -13,13 +13,19 @@ from ._extra_factors import (
     DoubleDifferenceCarrierPhaseIfbFactorArm,
     DoubleDifferencePseudorangeIfbFactor,
     DoubleDifferencePseudorangeIfbFactorArm,
+    IfbRowCp,
+    IfbRowPr,
 )
 from gtsam import (
-    DopplerMeasurement,
+    ClockElimination,
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
-    SingleDifferenceDopplerMeasurement,
+    gnss,
 )
+InterSatRangeRate = gnss.InterSatRangeRate
+LeverArm = gnss.LeverArm
+ObservationInterSatRangeRate = gnss.ObservationInterSatRangeRate
+RangeRate = gnss.RangeRate
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
     D_SATPOS, D_SATVEL, D_SNR, EPOCH, GLO_ARC_REF, GLO_ARC_TGT, GLO_CP_BR,
@@ -50,7 +56,7 @@ def sat_points(r, cols=(SAT_RR, SAT_RT, SAT_BR, SAT_BT)):
 
 
 def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
-    """Yield (k, [SingleDifferenceDopplerMeasurement, ...]) per epoch."""
+    """Yield (k, [ObservationInterSatRangeRate, ...]) per epoch."""
     starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
     for k in range(n_ep):
         d = dop[starts[k]:starts[k + 1]]
@@ -60,17 +66,17 @@ def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
         ir = int(np.argmin(sigmas))
         ref, s_ref = d[ir], sigmas[ir]
         rr = pos_fn(k)
-        ref_meas = DopplerMeasurement(
-            ref[D_HZ], ref[D_LAM],
-            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-            rr, 0.0, float(s_ref))
+        ref_rate = RangeRate(
+            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]), 0.0, rr)
+        ref_rr = -float(ref[D_HZ]) * float(ref[D_LAM])
         meas = [
-            SingleDifferenceDopplerMeasurement(
-                DopplerMeasurement(
-                    t[D_HZ], t[D_LAM],
-                    gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-                    rr, 0.0, float(s_t)),
-                ref_meas)
+            ObservationInterSatRangeRate(
+                InterSatRangeRate(
+                    ref_rate,
+                    RangeRate(gtsam.Point3(*t[D_SATPOS]),
+                              gtsam.Point3(*t[D_SATVEL]), 0.0, rr)),
+                ref_rr - (-float(t[D_HZ]) * float(t[D_LAM])),
+                float(np.hypot(s_ref, s_t)))
             for j, (t, s_t) in enumerate(zip(d, sigmas))
             if j != ir
         ]
@@ -174,31 +180,38 @@ def _append_dd_factors(graph, rows, glo_cp_rows, base, cfg, noise_fn,
             sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
             if idx is not None:
                 idx["pr"].append(graph.size())
+            sig_pr = float(cfg.sig_pr * w) / np.sqrt(2.0)
             if arm:
-                graph.add(DoubleDifferencePseudorangeIfbFactorArm(
-                    X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR],
-                    r[GLO_PR_RT], r[GLO_PR_BT], sr, st, sbr, sbt, base,
-                    r[GLO_DCH], lever, ecef_T_nav, noise_fn(cfg.sig_pr * w)))
+                pf = DoubleDifferencePseudorangeIfbFactorArm(
+                    X(k), GLO_CODE_IFB(f), LeverArm(lever, ecef_T_nav),
+                    ClockElimination.DoubleDifference,
+                    gnss_robust if (gnss_robust := noise_fn(cfg.sig_pr * w).robust()) else None)
             else:
-                graph.add(DoubleDifferencePseudorangeIfbFactor(
-                    X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR],
-                    r[GLO_PR_RT], r[GLO_PR_BT], sr, st, sbr, sbt, base,
-                    r[GLO_DCH], noise_fn(cfg.sig_pr * w)))
+                pf = DoubleDifferencePseudorangeIfbFactor(
+                    X(k), GLO_CODE_IFB(f), ClockElimination.DoubleDifference,
+                    gnss_robust if (gnss_robust := noise_fn(cfg.sig_pr * w).robust()) else None)
+            pf.add(IfbRowPr(base, sbr, sr, r[GLO_PR_RR] - r[GLO_PR_BR], r[GLO_DCH], sig_pr))
+            pf.add(IfbRowPr(base, sbt, st, r[GLO_PR_RT] - r[GLO_PR_BT], 0.0, sig_pr))
+            graph.add(pf)
             if idx is not None:
                 idx["glo_cp"].append(graph.size())
+            sig_cp = float(cfg.sig_cp * w) / np.sqrt(2.0)
             if arm:
-                graph.add(DoubleDifferenceCarrierPhaseIfbFactorArm(
-                    X(k), GLO_N(int(r[GLO_ARC_REF])), GLO_N(int(r[GLO_ARC_TGT])),
-                    GLO_IFB(f), r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT],
-                    r[GLO_CP_BT], sr, st, sbr, sbt, base, r[GLO_LAM_REF],
-                    r[GLO_LAM_TGT], r[GLO_DCH], lever, ecef_T_nav,
-                    noise_fn(cfg.sig_cp * w)))
+                cf = DoubleDifferenceCarrierPhaseIfbFactorArm(
+                    X(k), GLO_IFB(f), LeverArm(lever, ecef_T_nav),
+                    ClockElimination.DoubleDifference,
+                    cp_rob if (cp_rob := noise_fn(cfg.sig_cp * w).robust()) else None)
             else:
-                graph.add(DoubleDifferenceCarrierPhaseIfbFactor(
-                    X(k), GLO_N(int(r[GLO_ARC_REF])), GLO_N(int(r[GLO_ARC_TGT])),
-                    GLO_IFB(f), r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT],
-                    r[GLO_CP_BT], sr, st, sbr, sbt, base, r[GLO_LAM_REF],
-                    r[GLO_LAM_TGT], r[GLO_DCH], noise_fn(cfg.sig_cp * w)))
+                cf = DoubleDifferenceCarrierPhaseIfbFactor(
+                    X(k), GLO_IFB(f), ClockElimination.DoubleDifference,
+                    cp_rob if (cp_rob := noise_fn(cfg.sig_cp * w).robust()) else None)
+            cf.add(GLO_N(int(r[GLO_ARC_REF])),
+                   IfbRowCp(r[GLO_LAM_REF], base, sbr, sr,
+                            r[GLO_CP_RR] - r[GLO_CP_BR], r[GLO_DCH], sig_cp))
+            cf.add(GLO_N(int(r[GLO_ARC_TGT])),
+                   IfbRowCp(r[GLO_LAM_TGT], base, sbt, st,
+                            r[GLO_CP_RT] - r[GLO_CP_BT], 0.0, sig_cp))
+            graph.add(cf)
 
 
 def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=None):
@@ -352,7 +365,7 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
         idx["dop"].append(graph.size())
         idx["dop_k"].append(k)
         graph.add(SingleDifferenceDopplerFactorArm(
-            X(k), V(k), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
+            X(k), V(k), LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
             meas_k, dop_robust))
     idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
     return graph, idx
@@ -413,13 +426,11 @@ def residuals(graph, values, idx):
             out[j] = f.unwhitenedError(values)[0]
         return out
     dop_parts = []
-    for i, k in zip(idx["dop"], idx["dop_k"]):
+    for i in idx["dop"]:
         f = graph.at(int(i))
         if f is None:
             continue
-        dop_parts.append(np.asarray(
-            f.evaluateError(values.atPose3(X(int(k))), values.atVector(V(int(k)))),
-            dtype=float))
+        dop_parts.append(np.asarray(f.unwhitenedError(values), dtype=float))
     dop_res = np.concatenate(dop_parts) if dop_parts else np.empty(0, dtype=float)
     return res(idx["pr"]), res(idx["cp"]), dop_res
 
