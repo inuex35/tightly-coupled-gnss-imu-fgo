@@ -9,7 +9,7 @@
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
 - **Run on your own data** — supply `rover.obs`, `base.obs`, `base.nav`, `imu.csv`, and `LEVER_ARM` for online-style **Sequential** or highest-accuracy **Batch** post-processing
-- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset))
+- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset)) and UrbanNav Tokyo/Hong Kong datasets
 - **Embed or extend in Python** — call `ImuGnssTc` / `run_batch` as a library or swap GTSAM factors, robust noise, and AR strategies
 
 ![overview](docs/overview.png)
@@ -55,6 +55,26 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 ![tokyo_batch](docs/tokyo_batch.png)
 
 ![nagoya_batch](docs/nagoya_batch.png)
+
+### UrbanNav ([docs/urbannav.md](docs/urbannav.md)) — zero-shot with default PPC parameters
+
+**Tokyo (`u-blox F9P`, 5 Hz) — ENU-datum-corrected:**
+
+| Sequence | Mode | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS | Max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Odaiba | seq | 6,206 | 50.9% | 0.068 m | 83.9% | 0.366 m | 0.061 m | 2.28 m |
+| Odaiba | batch | 6,205 | 73.6% | 0.050 m | 82.8% | 0.561 m | 0.238 m | 1.68 m |
+| Shinjuku | seq | 10,476 | 49.8% | 0.114 m | 81.7% | 1.967 m | 0.168 m | 11.88 m |
+| Shinjuku | batch | 10,475 | 76.5% | 0.085 m | 85.4% | 1.127 m | 0.359 m | 4.82 m |
+
+**Hong Kong (`u-blox F9P` + Xsens MTi-10 IMU) — Sequential, antenna-vs-GT:**
+
+| Sequence | Epochs | FIX % | median | <3 m | 3D RMS | Max |
+|---|---:|---:|---:|---:|---:|---:|
+| HK-Medium (TST) | 786 | 2.2% | 1.666 m | 78.5% | 4.025 m | 26.80 m |
+| HK-Deep (Whampoa) | 1,535 | 26.1% | 0.873 m | 100.0% | 1.112 m | 2.34 m |
+| HK-Harsh (Mongkok) | 2,312 | 4.1% | 3.050 m | 49.1% | 5.765 m | 24.60 m |
+| HK-Tunnel (CHTunnel) | 288 | 28.1% | 8.389 m | 38.5% | 964.9 m | 2548.5 m |
 
 ## Quick start
 
@@ -109,4 +129,4 @@ Minimal parameter surface — `TcConfig` has only **13** physical/statistical pa
 
 ## License
 
-BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset).
+BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) and [UrbanNav](https://github.com/IPNL-POLYU/UrbanNavDataset).
