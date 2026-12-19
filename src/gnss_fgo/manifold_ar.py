@@ -174,6 +174,19 @@ class ManifoldAmbiguityConditioner:
             offset += dim
         return prep.base_values.retract(vv)
 
+    def _condition(self, prep: _ConditioningPrep, target_u: np.ndarray,
+                   transform: np.ndarray = None):
+        if transform is None:
+            q_mat, sigma_cross, innov = prep.q_uu, prep.sigma_xu, target_u - prep.u_hat
+        else:
+            q_mat = _symmetrize(transform @ prep.q_uu @ transform.T)
+            sigma_cross = prep.sigma_xu @ transform.T
+            innov = target_u - transform @ prep.u_hat
+        gain = _solve_gain(q_mat, sigma_cross)
+        delta_x = gain @ innov
+        cond_cov = _symmetrize(prep.sigma_xx - gain @ sigma_cross.T)
+        return self._retract(prep, delta_x), delta_x, cond_cov
+
     def resolve(self, source: GraphSource, values: gtsam.Values,
                 target_keys: Sequence[int], compute_second: bool = True,
                 reduction: gtsam.LatticeReduction = gtsam.LatticeReduction.MLAMBDA,
@@ -185,10 +198,7 @@ class ManifoldAmbiguityConditioner:
             source, prep.est, dummy_target, compute_second, reduction)
 
         u_int = np.asarray(res.integerCycles, dtype=float)
-        gain = _solve_gain(prep.q_uu, prep.sigma_xu)
-        delta_x = gain @ (u_int - prep.u_hat)
-        cond_cov = _symmetrize(prep.sigma_xx - gain @ prep.sigma_xu.T)
-        target_values = self._retract(prep, delta_x)
+        target_values, delta_x, cond_cov = self._condition(prep, u_int)
 
         return ManifoldArResult(
             integer_cycles=u_int,
@@ -208,34 +218,17 @@ class ManifoldAmbiguityConditioner:
         dummy_target = [self._edge_keys[0]]
         res = self.amb_graph.resolvePartial(source, prep.est, dummy_target, params)
 
-        if not res.fixed:
-            return ManifoldParResult(
-                fixed=False,
-                num_fixed=int(res.numFixed),
-                num_total=int(res.numTotal),
-                ratio=float(res.ratio()),
-                success_rate=float(res.successRate),
-                fixed_z=np.asarray(res.fixedZ, dtype=float),
-                z_transform=np.asarray(res.zTransform, dtype=float),
-                target_values=gtsam.Values(),
-                target_delta=np.zeros(prep.sigma_xx.shape[0], dtype=float),
-                target_covariance=prep.sigma_xx,
-                squared_distance=float(res.squaredDistance),
-                second_squared_distance=float(res.secondSquaredDistance),
-            )
-
         z_transform = np.asarray(res.zTransform, dtype=float)
         fixed_z = np.asarray(res.fixedZ, dtype=float)
-        z_hat2 = z_transform @ prep.u_hat
-        q_z2 = _symmetrize(z_transform @ prep.q_uu @ z_transform.T)
-        sigma_xz2 = prep.sigma_xu @ z_transform.T
-        gain_z2 = _solve_gain(q_z2, sigma_xz2)
-        delta_x = gain_z2 @ (fixed_z - z_hat2)
-        cond_cov = _symmetrize(prep.sigma_xx - gain_z2 @ sigma_xz2.T)
-        target_values = self._retract(prep, delta_x)
+        if not res.fixed:
+            target_values = gtsam.Values()
+            delta_x = np.zeros(prep.sigma_xx.shape[0], dtype=float)
+            cond_cov = prep.sigma_xx
+        else:
+            target_values, delta_x, cond_cov = self._condition(prep, fixed_z, z_transform)
 
         return ManifoldParResult(
-            fixed=True,
+            fixed=bool(res.fixed),
             num_fixed=int(res.numFixed),
             num_total=int(res.numTotal),
             ratio=float(res.ratio()),
@@ -268,11 +261,7 @@ class ManifoldAmbiguityConditioner:
         weights = np.exp(log_w)
         weights /= float(np.sum(weights))
 
-        u_bie = weights @ candidates
-        gain = _solve_gain(prep.q_uu, prep.sigma_xu)
-        delta_bie = gain @ (u_bie - prep.u_hat)
-        cond_cov = _symmetrize(prep.sigma_xx - gain @ prep.sigma_xu.T)
-        bie_values = self._retract(prep, delta_bie)
+        bie_values, delta_bie, cond_cov = self._condition(prep, weights @ candidates)
 
         return ManifoldHybridResult(
             integer_candidates=candidates,

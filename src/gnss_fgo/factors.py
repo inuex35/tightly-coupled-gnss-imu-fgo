@@ -210,17 +210,9 @@ def _resolve_ifb_key(ctx: _DdGraphCtx, freq: int, cache: dict, state_attr: str,
     return key_ifb
 
 
-def _resolve_glo_ifb_key(ctx: _DdGraphCtx, freq: int):
-    return _resolve_ifb_key(ctx, freq, ctx.glo_ifb_keys, "glo_ifb", "g", 0.5, 1e-4)
-
-
-def _resolve_glo_code_ifb_key(ctx: _DdGraphCtx, freq: int):
-    return _resolve_ifb_key(ctx, freq, ctx.glo_code_ifb_keys, "glo_code_ifb", "c", 2.0, 1e-3)
-
-
-def _build_glo_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam_ref, lam_j,
-                       delta_ch, sat_pts, pr_obs, cp_obs, sigma):
-    """Add ambiguity/IFB priors and one GlonassDoubleDifferenceCarrierPhaseIfbFactorArm."""
+def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam_ref, lam_j,
+                   sat_pts, pr_obs, cp_obs, sigma, delta_ch=None):
+    """Add ambiguity (and optional GLO IFB) priors and one DDCP factor."""
     cp_ref_r, cp_ref_b, cp_j_r, cp_j_b = cp_obs
     ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
     ctx.visible_sat_freqs.add((int(j_sat), int(f)))
@@ -236,47 +228,26 @@ def _build_glo_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam_ref, lam_j,
         ((ref_sat, key_n_ref, cp_ref_r, cp_ref_b, pr_ref_r, pr_ref_b, lam_ref),
          (j_sat, key_n_j, cp_j_r, cp_j_b, pr_j_r, pr_j_b, lam_j)),
         seeded_keys=ctx.seeded_sat_freqs)
-    key_ifb = _resolve_glo_ifb_key(ctx, f)
 
     ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
-    factor = DoubleDifferenceCarrierPhaseIfbFactorArm(
-        ctx.key_pose, key_n_ref, key_n_j, key_ifb,
-        cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
-        ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt,
-        lam_ref, lam_j, float(delta_ch),
-        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+    if delta_ch is not None:
+        key_ifb = _resolve_ifb_key(ctx, f, ctx.glo_ifb_keys, "glo_ifb", "g", 0.5, 1e-4)
+        factor = DoubleDifferenceCarrierPhaseIfbFactorArm(
+            ctx.key_pose, key_n_ref, key_n_j, key_ifb,
+            cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
+            ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt,
+            lam_ref, lam_j, float(delta_ch),
+            ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+        lam_meta = 0.0
+    else:
+        factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+            ctx.key_pose, key_n_ref, key_n_j,
+            cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
+            ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam_ref,
+            ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
+        lam_meta = float(lam_ref)
     ctx.graph.add(factor)
-    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), 0.0, float(sigma), factor))
-    return 1
-
-
-def _build_cp_pair(ctx: _DdGraphCtx, ref_sat, j_sat, f, lam,
-                   sat_pts, pr_obs, cp_obs, sigma):
-    """Add ambiguity priors and one DoubleDifferenceCarrierPhaseFactorArm."""
-    cp_ref_r, cp_ref_b, cp_j_r, cp_j_b = cp_obs
-    ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
-    ctx.visible_sat_freqs.add((int(j_sat), int(f)))
-
-    key_n_ref = _resolve_arc_amb_key(
-        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, ref_sat, f)
-    key_n_j = _resolve_arc_amb_key(
-        ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, j_sat, f)
-    pr_ref_r, pr_ref_b, pr_j_r, pr_j_b = pr_obs
-    init_dd_ambiguity_priors(
-        ctx.tc, ctx.graph, ctx.values, ctx.new_amb,
-        ctx.existing_estimate, f, lam,
-        ((ref_sat, key_n_ref, cp_ref_r, cp_ref_b, pr_ref_r, pr_ref_b),
-         (j_sat, key_n_j, cp_j_r, cp_j_b, pr_j_r, pr_j_b)),
-        seeded_keys=ctx.seeded_sat_freqs)
-
-    ref_pt, j_pt, ref_base_pt, j_base_pt = sat_pts
-    factor = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        ctx.key_pose, key_n_ref, key_n_j,
-        cp_ref_r, cp_ref_b, cp_j_r, cp_j_b,
-        ref_pt, j_pt, ref_base_pt, j_base_pt, ctx.tc.base_pt, lam,
-        ctx.lever, ctx.tc.ecef_T_nav, cauchy_noise(sigma))
-    ctx.graph.add(factor)
-    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), float(lam), float(sigma), factor))
+    ctx.cp_factors.append((int(ref_sat), int(j_sat), int(f), lam_meta, float(sigma), factor))
     return 1
 
 
@@ -345,7 +316,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     sigma_pr = dd_obs_sigma(tc, True, snrs, dt_s)
                     glo_ch = tc.nav.glo_ch or {}
                     delta_ch = glo_ch.get(int(ref_sat), 0) - glo_ch.get(int(j_sat), 0)
-                    key_cifb = _resolve_glo_code_ifb_key(ctx, f)
+                    key_cifb = _resolve_ifb_key(
+                        ctx, f, ctx.glo_code_ifb_keys, "glo_code_ifb", "c", 2.0, 1e-3)
                     graph.add(DoubleDifferencePseudorangeIfbFactorArm(
                         key_pose, key_cifb, *pr_obs, *sat_pts, tc.base_pt,
                         float(delta_ch), lever, tc.ecef_T_nav, cauchy_noise(sigma_pr)))
@@ -362,39 +334,30 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                 n_dd += 1
                 if obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0:
                     continue
+                lam_ref = lams[f] if f < len(lams) else 0.0
                 if sys_id == uGNSS.GLO:
                     lams_j = get_wavelengths(obs_sd, j_sat, glo_ch=tc.nav.glo_ch)
-                    lam_ref = lams[f] if f < len(lams) else 0.0
                     lam_j = lams_j[f] if f < len(lams_j) else 0.0
-                    if lam_ref <= 0 or lam_j <= 0:
-                        continue
-                    cp_obs = (
-                        obs.L[iu[ref_idx], f] * lam_ref,
-                        obsb.L[ir_map[ref_sat], f] * lam_ref,
-                        obs.L[iu[j_idx], f] * lam_j,
-                        obsb.L[ir_map[j_sat], f] * lam_j,
-                    )
-                    if 0 in cp_obs:
-                        continue
-                    glo_ch = tc.nav.glo_ch or {}
-                    delta_ch = glo_ch.get(int(ref_sat), 0) - glo_ch.get(int(j_sat), 0)
-                    n_dd += _build_glo_cp_pair(
-                        ctx, ref_sat, j_sat, f, lam_ref, lam_j, delta_ch,
-                        sat_pts, pr_obs, cp_obs, sigma_cp)
+                else:
+                    lam_j = lam_ref
+                if lam_ref <= 0 or lam_j <= 0:
                     continue
-                if f >= len(lams) or lams[f] <= 0:
-                    continue
-                lam = lams[f]
                 cp_obs = (
-                    obs.L[iu[ref_idx], f] * lam,
-                    obsb.L[ir_map[ref_sat], f] * lam,
-                    obs.L[iu[j_idx], f] * lam,
-                    obsb.L[ir_map[j_sat], f] * lam,
+                    obs.L[iu[ref_idx], f] * lam_ref,
+                    obsb.L[ir_map[ref_sat], f] * lam_ref,
+                    obs.L[iu[j_idx], f] * lam_j,
+                    obsb.L[ir_map[j_sat], f] * lam_j,
                 )
                 if 0 in cp_obs:
                     continue
+                delta_ch = (
+                    (tc.nav.glo_ch or {}).get(int(ref_sat), 0)
+                    - (tc.nav.glo_ch or {}).get(int(j_sat), 0)
+                    if sys_id == uGNSS.GLO else None
+                )
                 n_dd += _build_cp_pair(
-                    ctx, ref_sat, j_sat, f, lam, sat_pts, pr_obs, cp_obs, sigma_cp)
+                    ctx, ref_sat, j_sat, f, lam_ref, lam_j, sat_pts,
+                    pr_obs, cp_obs, sigma_cp, delta_ch=delta_ch)
         for ref_meas, tgt_list in pr_batches.values():
             graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
                 key_pose, tc.base_pt, lever, tc.ecef_T_nav,
@@ -438,6 +401,13 @@ def sd_doppler_sat_sigma(sigma0: float, snr_dbhz: float) -> float:
     return sigma0 * float(np.sqrt(_snr_var_scale(snr_dbhz)))
 
 
+def _unbiased_gyro(tc, gyro_mean):
+    if gyro_mean is None:
+        return np.zeros(3)
+    bias_gyro = tc.tc_bias.gyroscope() if tc.tc_bias is not None else np.zeros(3)
+    return np.asarray(gyro_mean, dtype=float) - bias_gyro
+
+
 def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
                            iu, pred_ecef, gyro_mean, info):
     """Add clock-free SD Doppler factors against the highest-SNR reference sat."""
@@ -453,11 +423,7 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
     i_ref = int(np.argmin(sigmas))
     ref, sigma_ref = rows[i_ref], sigmas[i_ref]
 
-    omega = np.zeros(3)
-    if gyro_mean is not None:
-        bias_gyro = (tc.tc_bias.gyroscope() if tc.tc_bias is not None
-                     else np.zeros(3))
-        omega = np.asarray(gyro_mean, dtype=float) - bias_gyro
+    omega = _unbiased_gyro(tc, gyro_mean)
 
     key_idx = int(key_idx)
     lever = np.asarray(tc.lever_arm_tc, dtype=float)
@@ -495,12 +461,7 @@ def add_nhc_factor(tc, graph, key_idx, gyro_mean=None):
     lever = getattr(tc, '_nhc_lever', None)
     if lever is None:
         lever = np.array([float(x) for x in tc.cfg.nhc_lever.split(',')], dtype=float)
-    if gyro_mean is not None:
-        bias_gyro = (tc.tc_bias.gyroscope() if tc.tc_bias is not None
-                     else np.zeros(3))
-        omega = np.asarray(gyro_mean - bias_gyro, dtype=float)
-    else:
-        omega = np.zeros(3)
+    omega = _unbiased_gyro(tc, gyro_mean)
     noise = gtsam.noiseModel.Diagonal.Sigmas(
         np.array([sig_lat, sig_vert]))
     graph.add(gtsam.NhcFactorCalib(

@@ -155,23 +155,22 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
         res = cond.resolve_partial(isam2, est, [key_pose], params)
     except (RuntimeError, IndexError, ValueError):
         return 0, None
+    def pose_to_ant_ecef(pose):
+        ecef = tc.R_enu2ecef @ np.asarray(pose.translation(), dtype=float) + tc.base_ecef
+        return tc._antenna_ecef(pose, ecef) if hasattr(tc, "_antenna_ecef") else ecef
+
     if not res.fixed:
         if os.environ.get("USE_BIE", "1") != "0":
             k_best = int(os.environ.get("BIE_K", "10"))
             try:
                 hyb = cond.resolve_hybrid(
                     isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
-                pose_bie = hyb.bie_values.atPose3(key_pose)
-                ecef_bie = tc.R_enu2ecef @ np.asarray(pose_bie.translation(), dtype=float) + tc.base_ecef
-                bie_pos = tc._antenna_ecef(pose_bie, ecef_bie) if hasattr(tc, "_antenna_ecef") else ecef_bie
-                return 0, bie_pos
+                return 0, pose_to_ant_ecef(hyb.bie_values.atPose3(key_pose))
             except (RuntimeError, IndexError, ValueError):
                 pass
         return 0, None
 
-    pose_fixed = res.target_values.atPose3(key_pose)
-    ecef_fixed = tc.R_enu2ecef @ np.asarray(pose_fixed.translation(), dtype=float) + tc.base_ecef
-    fixed_pos = tc._antenna_ecef(pose_fixed, ecef_fixed) if hasattr(tc, "_antenna_ecef") else ecef_fixed
+    fixed_pos = pose_to_ant_ecef(res.target_values.atPose3(key_pose))
 
     if tc.nav.armode >= 2 and res.num_fixed == res.num_total:
         # Cycle rows are N_tgt - N_ref; negate for BetweenFactorDouble(kt, kr, N_ref - N_tgt).

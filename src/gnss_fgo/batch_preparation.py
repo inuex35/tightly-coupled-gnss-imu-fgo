@@ -193,35 +193,27 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                     w = dd_snr_weight(snrs)
                     lam_t = get_wavelengths(obs, st, glo_ch=nav.glo_ch)[f] if sys_ == uGNSS.GLO else lam_r
                     has_cp_t = (0.0 not in (obs.L[iut, f], obsb.L[irt, f])) and lam_t > 0.0
-                    if sys_ == uGNSS.GLO and has_cp_r and has_cp_t:
+                    pr_vals = (obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f])
+                    sat_xyz = (*dd.rs[iur, :3], *dd.rs[iut, :3], *dd.rsb[irr, :3], *dd.rsb[irt, :3])
+                    if has_cp_r and has_cp_t and (sys_ == uGNSS.GLO or lam_r > 0.0):
                         a_tgt = arc(st, f, iut, irt)
                         used_now.append((st, f))
-                        glo_ch_map = nav.glo_ch or {}
-                        dch = float(glo_ch_map.get(sr, 0) - glo_ch_map.get(st, 0))
-                        glo_cp_rows.append((
-                            k, f, lam_r, lam_t, dch, w, a_ref, a_tgt,
-                            obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
-                            obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,
-                            obs.L[iut, f] * lam_t, obsb.L[irt, f] * lam_t,
-                            *dd.rs[iur, :3], *dd.rs[iut, :3],
-                            *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
-                    elif sys_ != uGNSS.GLO and lam_r > 0.0 and has_cp_r and has_cp_t:
-                        a_tgt = arc(st, f, iut, irt)
-                        used_now.append((st, f))
-                        rows.append((
-                            k, f, lam_r, w, a_ref, a_tgt,
-                            obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
-                            obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,
-                            obs.L[iut, f] * lam_r, obsb.L[irt, f] * lam_r,
-                            *dd.rs[iur, :3], *dd.rs[iut, :3],
-                            *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
+                        cp_vals = (obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,
+                                   obs.L[iut, f] * lam_t, obsb.L[irt, f] * lam_t)
+                        if sys_ == uGNSS.GLO:
+                            glo_ch_map = nav.glo_ch or {}
+                            dch = float(glo_ch_map.get(sr, 0) - glo_ch_map.get(st, 0))
+                            glo_cp_rows.append((
+                                k, f, lam_r, lam_t, dch, w, a_ref, a_tgt,
+                                *pr_vals, *cp_vals, *sat_xyz, sr, st))
+                        else:
+                            rows.append((
+                                k, f, lam_r, w, a_ref, a_tgt,
+                                *pr_vals, *cp_vals, *sat_xyz, sr, st))
                     else:
                         pr_rows.append((
                             k, f, 0.0, w, -1, -1,
-                            obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f],
-                            0.0, 0.0, 0.0, 0.0,
-                            *dd.rs[iur, :3], *dd.rs[iut, :3],
-                            *dd.rsb[irr, :3], *dd.rsb[irt, :3], sr, st))
+                            *pr_vals, 0.0, 0.0, 0.0, 0.0, *sat_xyz, sr, st))
         for key in used_now:
             last_used[key] = k
     out = dict(rows=np.array(rows, dtype=float).reshape(-1, N_DD_COLS),
