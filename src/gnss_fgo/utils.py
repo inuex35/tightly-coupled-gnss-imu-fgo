@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import math
 import os
 from typing import List, Tuple
@@ -76,21 +75,11 @@ def load_imu_csv(path: str, as_arrays: bool = False):
     Returns list of {'tow', 'acc', 'gyro'} dicts by default, or
     (tow, acc [m/s^2], gyro [rad/s]) numpy arrays when as_arrays=True.
     """
+    m = np.loadtxt(path, delimiter=",", skiprows=1)
+    tow, acc, gyro = m[:, 0], m[:, 2:5], np.deg2rad(m[:, 5:8])
     if as_arrays:
-        m = np.loadtxt(path, delimiter=",", skiprows=1)
-        return m[:, 0], m[:, 2:5], np.deg2rad(m[:, 5:8])
-    data = []
-    with open(path) as f:
-        reader = csv.reader(f)
-        next(reader)  # header
-        for row in reader:
-            acc = np.array([float(row[2]), float(row[3]), float(row[4])])
-            data.append({
-                'tow': float(row[0]),
-                'acc': acc,
-                'gyro': np.array([float(row[5]), float(row[6]), float(row[7])]) * np.pi / 180,
-            })
-    return data
+        return tow, acc, gyro
+    return [{'tow': float(t), 'acc': a, 'gyro': g} for t, a, g in zip(tow, acc, gyro)]
 
 
 # ── Ambiguity / DD-signal helpers ─────────────────────────────────────

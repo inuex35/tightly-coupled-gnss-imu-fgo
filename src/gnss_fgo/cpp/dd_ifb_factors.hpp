@@ -47,49 +47,86 @@ struct DdGeometry {
   }
 };
 
-template <bool Arm>
-double evalDd(const DdGeometry& dd, const gtsam::gnss::PositionState<Arm>& s,
-              const gtsam::gnss::ArmStorage<Arm>& storage,
-              gtsam::OptionalMatrixType H) {
-  if constexpr (Arm) {
-    gtsam::Matrix36 Dpose;
-    const gtsam::Point3 ant = storage.arm_(s, H ? &Dpose : nullptr);
-    gtsam::Matrix13 Hant;
-    const double r = dd.residual(ant, H ? &Hant : nullptr);
-    if (H) *H = Hant * Dpose;
-    return r;
-  } else {
-    gtsam::Matrix13 Hpos;
-    const double r = dd.residual(s, H ? &Hpos : nullptr);
-    if (H) *H = Hpos;
-    return r;
-  }
-}
+template <typename Derived, bool Arm, typename... ExtraArgs>
+class DdIfbBase
+    : public gtsam::NoiseModelFactorN<gtsam::gnss::PositionState<Arm>,
+                                      ExtraArgs...>,
+      protected gtsam::gnss::ArmStorage<Arm> {
+ protected:
+  using State = gtsam::gnss::PositionState<Arm>;
+  using Base = gtsam::NoiseModelFactorN<State, ExtraArgs...>;
+  DdGeometry dd_;
+  double deltaChannel_ = 0.0;
 
-template <bool Arm>
-bool armEquals(const gtsam::gnss::ArmStorage<Arm>& a,
-               const gtsam::gnss::ArmStorage<Arm>& b, double tol) {
-  if constexpr (Arm) return a.arm_.equals(b.arm_, tol);
-  return true;
-}
+  double evalState(const State& s, gtsam::OptionalMatrixType H) const {
+    if constexpr (Arm) {
+      gtsam::Matrix36 Dpose;
+      const gtsam::Point3 ant = this->arm_(s, H ? &Dpose : nullptr);
+      gtsam::Matrix13 Hant;
+      const double r = dd_.residual(ant, H ? &Hant : nullptr);
+      if (H) *H = Hant * Dpose;
+      return r;
+    } else {
+      gtsam::Matrix13 Hpos;
+      const double r = dd_.residual(s, H ? &Hpos : nullptr);
+      if (H) *H = Hpos;
+      return r;
+    }
+  }
+
+  bool baseEquals(const Derived& e, double tol) const {
+    if (!Base::equals(e, tol) || !dd_.equals(e.dd_, tol) ||
+        std::abs(deltaChannel_ - e.deltaChannel_) >= tol) {
+      return false;
+    }
+    if constexpr (Arm) return this->arm_.equals(e.arm_, tol);
+    return true;
+  }
+
+ public:
+  using Base::evaluateError;
+  using shared_ptr = std::shared_ptr<Derived>;
+
+  DdIfbBase() = default;
+
+  template <typename... KeyArgs>
+  DdIfbBase(const gtsam::SharedNoiseModel& model, DdGeometry dd,
+            double deltaChannel, const gtsam::gnss::ArmStorage<Arm>& arm,
+            KeyArgs... keys)
+      : Base(model, keys...),
+        gtsam::gnss::ArmStorage<Arm>(arm),
+        dd_(std::move(dd)),
+        deltaChannel_(deltaChannel) {}
+
+  gtsam::NonlinearFactor::shared_ptr clone() const override {
+    return std::make_shared<Derived>(*static_cast<const Derived*>(this));
+  }
+
+  void print(const std::string& s = "",
+             const gtsam::KeyFormatter& kf =
+                 gtsam::DefaultKeyFormatter) const override {
+    std::cout << (s.empty() ? "" : s + " ") << Derived::kName << "\n";
+    Base::print("", kf);
+  }
+
+  double deltaChannel() const { return deltaChannel_; }
+};
 
 }  // namespace detail
 
 /// Two-wavelength DDCP factor with linear inter-frequency bias (IFB).
 template <bool Arm = false>
 class DoubleDifferenceCarrierPhaseIfbFactorT
-    : public gtsam::NoiseModelFactorN<gtsam::gnss::PositionState<Arm>, double,
-                                      double, double>,
-      protected gtsam::gnss::ArmStorage<Arm> {
-  using State = gtsam::gnss::PositionState<Arm>;
-  using Base = gtsam::NoiseModelFactorN<State, double, double, double>;
-  detail::DdGeometry dd_;
-  double lamRef_ = 0.0, lamTarget_ = 0.0, deltaChannel_ = 0.0;
+    : public detail::DdIfbBase<DoubleDifferenceCarrierPhaseIfbFactorT<Arm>, Arm,
+                               double, double, double> {
+  using Base = detail::DdIfbBase<DoubleDifferenceCarrierPhaseIfbFactorT<Arm>,
+                                 Arm, double, double, double>;
+  double lamRef_ = 0.0, lamTarget_ = 0.0;
 
  public:
-  using Base::evaluateError;
-  using shared_ptr =
-      std::shared_ptr<DoubleDifferenceCarrierPhaseIfbFactorT<Arm>>;
+  static constexpr const char* kName =
+      Arm ? "DoubleDifferenceCarrierPhaseIfbFactorArm"
+          : "DoubleDifferenceCarrierPhaseIfbFactor";
 
   DoubleDifferenceCarrierPhaseIfbFactorT() = default;
   DoubleDifferenceCarrierPhaseIfbFactorT(
@@ -101,71 +138,54 @@ class DoubleDifferenceCarrierPhaseIfbFactorT
       double lamRef, double lamTarget, double deltaChannel,
       const gtsam::SharedNoiseModel& model,
       const gtsam::gnss::ArmStorage<Arm>& arm = {})
-      : Base(model, stateKey, ambRefKey, ambTargetKey, ifbKey),
-        gtsam::gnss::ArmStorage<Arm>(arm),
-        dd_(cpRovRef, cpBaseRef, cpRovTgt, cpBaseTgt, satRefRov, satTgtRov,
-            satRefBase, satTgtBase, basePos),
+      : Base(model,
+             detail::DdGeometry(cpRovRef, cpBaseRef, cpRovTgt, cpBaseTgt,
+                                satRefRov, satTgtRov, satRefBase, satTgtBase,
+                                basePos),
+             deltaChannel, arm, stateKey, ambRefKey, ambTargetKey, ifbKey),
         lamRef_(lamRef),
-        lamTarget_(lamTarget),
-        deltaChannel_(deltaChannel) {}
-
-  gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return std::make_shared<DoubleDifferenceCarrierPhaseIfbFactorT>(*this);
-  }
-
-  void print(const std::string& s = "",
-             const gtsam::KeyFormatter& kf =
-                 gtsam::DefaultKeyFormatter) const override {
-    std::cout << (s.empty() ? "" : s + " ")
-              << (Arm ? "DoubleDifferenceCarrierPhaseIfbFactorArm\n"
-                      : "DoubleDifferenceCarrierPhaseIfbFactor\n");
-    Base::print("", kf);
-  }
+        lamTarget_(lamTarget) {}
 
   bool equals(const gtsam::NonlinearFactor& expected,
               double tol = 1e-9) const override {
     const auto* e =
         dynamic_cast<const DoubleDifferenceCarrierPhaseIfbFactorT*>(&expected);
-    return e && Base::equals(*e, tol) && dd_.equals(e->dd_, tol) &&
+    return e && this->baseEquals(*e, tol) &&
            std::abs(lamRef_ - e->lamRef_) < tol &&
-           std::abs(lamTarget_ - e->lamTarget_) < tol &&
-           std::abs(deltaChannel_ - e->deltaChannel_) < tol &&
-           detail::armEquals<Arm>(*this, *e, tol);
+           std::abs(lamTarget_ - e->lamTarget_) < tol;
   }
 
   gtsam::Vector evaluateError(
-      const State& state, const double& ambRef, const double& ambTarget,
-      const double& ifb, gtsam::OptionalMatrixType Hstate = nullptr,
+      const typename Base::State& state, const double& ambRef,
+      const double& ambTarget, const double& ifb,
+      gtsam::OptionalMatrixType Hstate = nullptr,
       gtsam::OptionalMatrixType HambRef = nullptr,
       gtsam::OptionalMatrixType HambTarget = nullptr,
       gtsam::OptionalMatrixType Hifb = nullptr) const override {
-    const double r = detail::evalDd<Arm>(dd_, state, *this, Hstate);
+    const double r = this->evalState(state, Hstate);
     if (HambRef) *HambRef = gtsam::Matrix11::Constant(lamRef_);
     if (HambTarget) *HambTarget = gtsam::Matrix11::Constant(-lamTarget_);
-    if (Hifb) *Hifb = gtsam::Matrix11::Constant(deltaChannel_);
+    if (Hifb) *Hifb = gtsam::Matrix11::Constant(this->deltaChannel_);
     return gtsam::Vector1(r + lamRef_ * ambRef - lamTarget_ * ambTarget +
-                          deltaChannel_ * ifb);
+                          this->deltaChannel_ * ifb);
   }
 
   double lamRef() const { return lamRef_; }
   double lamTarget() const { return lamTarget_; }
-  double deltaChannel() const { return deltaChannel_; }
 };
 
 /// DDPR factor with linear inter-frequency bias (IFB).
 template <bool Arm = false>
 class DoubleDifferencePseudorangeIfbFactorT
-    : public gtsam::NoiseModelFactorN<gtsam::gnss::PositionState<Arm>, double>,
-      protected gtsam::gnss::ArmStorage<Arm> {
-  using State = gtsam::gnss::PositionState<Arm>;
-  using Base = gtsam::NoiseModelFactorN<State, double>;
-  detail::DdGeometry dd_;
-  double deltaChannel_ = 0.0;
+    : public detail::DdIfbBase<DoubleDifferencePseudorangeIfbFactorT<Arm>, Arm,
+                               double> {
+  using Base = detail::DdIfbBase<DoubleDifferencePseudorangeIfbFactorT<Arm>,
+                                 Arm, double>;
 
  public:
-  using Base::evaluateError;
-  using shared_ptr =
-      std::shared_ptr<DoubleDifferencePseudorangeIfbFactorT<Arm>>;
+  static constexpr const char* kName =
+      Arm ? "DoubleDifferencePseudorangeIfbFactorArm"
+          : "DoubleDifferencePseudorangeIfbFactor";
 
   DoubleDifferencePseudorangeIfbFactorT() = default;
   DoubleDifferencePseudorangeIfbFactorT(
@@ -175,44 +195,27 @@ class DoubleDifferencePseudorangeIfbFactorT
       const gtsam::Point3& satTgtBase, const gtsam::Point3& basePos,
       double deltaChannel, const gtsam::SharedNoiseModel& model,
       const gtsam::gnss::ArmStorage<Arm>& arm = {})
-      : Base(model, stateKey, ifbKey),
-        gtsam::gnss::ArmStorage<Arm>(arm),
-        dd_(prRovRef, prBaseRef, prRovTgt, prBaseTgt, satRefRov, satTgtRov,
-            satRefBase, satTgtBase, basePos),
-        deltaChannel_(deltaChannel) {}
-
-  gtsam::NonlinearFactor::shared_ptr clone() const override {
-    return std::make_shared<DoubleDifferencePseudorangeIfbFactorT>(*this);
-  }
-
-  void print(const std::string& s = "",
-             const gtsam::KeyFormatter& kf =
-                 gtsam::DefaultKeyFormatter) const override {
-    std::cout << (s.empty() ? "" : s + " ")
-              << (Arm ? "DoubleDifferencePseudorangeIfbFactorArm\n"
-                      : "DoubleDifferencePseudorangeIfbFactor\n");
-    Base::print("", kf);
-  }
+      : Base(model,
+             detail::DdGeometry(prRovRef, prBaseRef, prRovTgt, prBaseTgt,
+                                satRefRov, satTgtRov, satRefBase, satTgtBase,
+                                basePos),
+             deltaChannel, arm, stateKey, ifbKey) {}
 
   bool equals(const gtsam::NonlinearFactor& expected,
               double tol = 1e-9) const override {
     const auto* e =
         dynamic_cast<const DoubleDifferencePseudorangeIfbFactorT*>(&expected);
-    return e && Base::equals(*e, tol) && dd_.equals(e->dd_, tol) &&
-           std::abs(deltaChannel_ - e->deltaChannel_) < tol &&
-           detail::armEquals<Arm>(*this, *e, tol);
+    return e && this->baseEquals(*e, tol);
   }
 
   gtsam::Vector evaluateError(
-      const State& state, const double& ifb,
+      const typename Base::State& state, const double& ifb,
       gtsam::OptionalMatrixType Hstate = nullptr,
       gtsam::OptionalMatrixType Hifb = nullptr) const override {
-    const double r = detail::evalDd<Arm>(dd_, state, *this, Hstate);
-    if (Hifb) *Hifb = gtsam::Matrix11::Constant(deltaChannel_);
-    return gtsam::Vector1(r + deltaChannel_ * ifb);
+    const double r = this->evalState(state, Hstate);
+    if (Hifb) *Hifb = gtsam::Matrix11::Constant(this->deltaChannel_);
+    return gtsam::Vector1(r + this->deltaChannel_ * ifb);
   }
-
-  double deltaChannel() const { return deltaChannel_; }
 };
 
 using DoubleDifferenceCarrierPhaseIfbFactor =

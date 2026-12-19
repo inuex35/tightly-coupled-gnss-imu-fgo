@@ -46,6 +46,10 @@ def update_smoother(tc, graph, values, key_idx):
 _log = logging.getLogger(__name__)
 
 
+def _diag_std(cov):
+    return np.sqrt(np.maximum(np.diag(cov), 0.0))
+
+
 def _record_marginal_stds(tc, new_est, key_idx, info):
     """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
     pitch_yaw = np.asarray(new_est.atPoint2(tc.Mount(key_idx)), dtype=float)
@@ -54,19 +58,13 @@ def _record_marginal_stds(tc, new_est, key_idx, info):
     try:
         pcov_mat = tc.isam2.marginalCovariance(tc.Pose(key_idx))
         R_b2w = new_est.atPose3(tc.Pose(key_idx)).rotation().matrix()
-        rot_cov_w = R_b2w @ pcov_mat[:3, :3] @ R_b2w.T
-        info['pose_rot_std_deg'] = np.rad2deg(
-            np.sqrt(np.maximum(np.diag(rot_cov_w), 0.0)))
-        info['pose_pos_std'] = np.sqrt(
-            np.maximum(np.diag(pcov_mat[3:, 3:]), 0.0))
-        vcov = np.diag(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
-        info['vel_std'] = np.sqrt(np.maximum(vcov, 0.0))
-        bcov = np.diag(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
-        info['bias_acc_std'] = np.sqrt(np.maximum(bcov[:3], 0.0))
-        info['bias_gyro_std'] = np.sqrt(np.maximum(bcov[3:], 0.0))
-        mcov = np.diag(tc.isam2.marginalCovariance(tc.Mount(key_idx)))
-        info['mount_std_deg'] = np.rad2deg(
-            np.sqrt(np.maximum(mcov, 0.0)))
+        info['pose_rot_std_deg'] = np.rad2deg(_diag_std(R_b2w @ pcov_mat[:3, :3] @ R_b2w.T))
+        info['pose_pos_std'] = _diag_std(pcov_mat[3:, 3:])
+        info['vel_std'] = _diag_std(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
+        bstd = _diag_std(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
+        info['bias_acc_std'] = bstd[:3]
+        info['bias_gyro_std'] = bstd[3:]
+        info['mount_std_deg'] = np.rad2deg(_diag_std(tc.isam2.marginalCovariance(tc.Mount(key_idx))))
     except RuntimeError as ex:
         info['cov_error'] = str(ex)
         _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
