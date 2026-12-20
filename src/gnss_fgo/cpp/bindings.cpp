@@ -78,6 +78,66 @@ void bindDdcpIfb(py::module_& m, const char* name) {
   }
 }
 
+template <bool HasArm>
+void bindRdprIfb(py::module_& m, const char* name) {
+  using F = gnss_fgo::ReceiverDifferencePseudorangeIfbFactorT<HasArm>;
+  auto cls =
+      py::class_<F, gtsam::NoiseModelFactor, std::shared_ptr<F>>(m, name);
+  cls.def("numRows", &F::numRows)
+      .def("equals", &F::equals, py::arg("expected"), py::arg("tol") = 1e-9)
+      .def("add", &F::add, py::arg("row"));
+  if constexpr (HasArm) {
+    cls.def(py::init([](Key poseKey, Key clockKey, Key biasKey,
+                        const LeverArm& arm, const Robust& robust,
+                        double clockScale) {
+              return std::make_shared<F>(poseKey, clockKey, biasKey, robust,
+                                         ArmStorage<true>{arm}, clockScale);
+            }),
+            py::arg("poseKey"), py::arg("receiverClockBiasKey"),
+            py::arg("biasKey"), py::arg("arm"), py::arg("robust") = Robust(),
+            py::arg("clockScale") = gtsam::gnss::C_LIGHT);
+  } else {
+    cls.def(py::init([](Key posKey, Key clockKey, Key biasKey,
+                        const Robust& robust, double clockScale) {
+              return std::make_shared<F>(posKey, clockKey, biasKey, robust,
+                                         ArmStorage<false>{}, clockScale);
+            }),
+            py::arg("positionKey"), py::arg("receiverClockBiasKey"),
+            py::arg("biasKey"), py::arg("robust") = Robust(),
+            py::arg("clockScale") = gtsam::gnss::C_LIGHT);
+  }
+}
+
+template <bool HasArm>
+void bindRdcpIfb(py::module_& m, const char* name) {
+  using F = gnss_fgo::ReceiverDifferenceCarrierPhaseIfbFactorT<HasArm>;
+  auto cls =
+      py::class_<F, gtsam::NoiseModelFactor, std::shared_ptr<F>>(m, name);
+  cls.def("numRows", &F::numRows)
+      .def("equals", &F::equals, py::arg("expected"), py::arg("tol") = 1e-9)
+      .def("add", &F::add, py::arg("ambKey"), py::arg("row"));
+  if constexpr (HasArm) {
+    cls.def(py::init([](Key poseKey, Key clockKey, Key biasKey,
+                        const LeverArm& arm, const Robust& robust,
+                        double clockScale) {
+              return std::make_shared<F>(poseKey, clockKey, biasKey, robust,
+                                         ArmStorage<true>{arm}, clockScale);
+            }),
+            py::arg("poseKey"), py::arg("receiverClockBiasKey"),
+            py::arg("biasKey"), py::arg("arm"), py::arg("robust") = Robust(),
+            py::arg("clockScale") = gtsam::gnss::C_LIGHT);
+  } else {
+    cls.def(py::init([](Key posKey, Key clockKey, Key biasKey,
+                        const Robust& robust, double clockScale) {
+              return std::make_shared<F>(posKey, clockKey, biasKey, robust,
+                                         ArmStorage<false>{}, clockScale);
+            }),
+            py::arg("positionKey"), py::arg("receiverClockBiasKey"),
+            py::arg("biasKey"), py::arg("robust") = Robust(),
+            py::arg("clockScale") = gtsam::gnss::C_LIGHT);
+  }
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_extra_factors, m) {
@@ -100,4 +160,8 @@ PYBIND11_MODULE(_extra_factors, m) {
   bindDdprIfb<true>(m, "DoubleDifferencePseudorangeIfbFactorArm");
   bindDdcpIfb<false>(m, "DoubleDifferenceCarrierPhaseIfbFactor");
   bindDdcpIfb<true>(m, "DoubleDifferenceCarrierPhaseIfbFactorArm");
+  bindRdprIfb<false>(m, "ReceiverDifferencePseudorangeIfbFactor");
+  bindRdprIfb<true>(m, "ReceiverDifferencePseudorangeIfbFactorArm");
+  bindRdcpIfb<false>(m, "ReceiverDifferenceCarrierPhaseIfbFactor");
+  bindRdcpIfb<true>(m, "ReceiverDifferenceCarrierPhaseIfbFactorArm");
 }

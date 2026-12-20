@@ -112,7 +112,12 @@ def detect_postfit_slips(tc, est, cp_factors):
     jumps, the reference arc is blamed. A jump is reset only when the same k
     is seen on two consecutive epochs (a single epoch is left to the M-estimator).
     """
-    jumps, groups, err_cache = {}, {}, {}
+    jumps, groups, err_cache, max_row = {}, {}, {}, {}
+    for entry in cp_factors:
+        fid = id(entry[5])
+        row_idx = entry[6] if len(entry) > 6 else 0
+        if row_idx > max_row.get(fid, -1):
+            max_row[fid] = row_idx
     for entry in cp_factors:
         ref_sat, j_sat, f, lam, sigma, factor = entry[:6]
         row_idx = entry[6] if len(entry) > 6 else 0
@@ -125,9 +130,19 @@ def detect_postfit_slips(tc, est, cp_factors):
             except RuntimeError:
                 err_cache[fid] = None
         err = err_cache[fid]
-        if err is None or row_idx >= len(err):
+        if err is None:
             continue
-        res = float(err[row_idx])
+        # ClockElimination::Projection returns n whitened rows (ref at 0, targets at row_idx+1);
+        # reconstruct the exact DD residual in meters: sigma_ref*e[0] - sigma_tgt*e[row_idx+1].
+        if len(entry) >= 9 and len(err) == max_row[fid] + 2:
+            if row_idx + 1 >= len(err):
+                continue
+            sig_ref, sig_tgt = entry[7], entry[8]
+            res = float(err[0] * sig_ref - err[row_idx + 1] * sig_tgt)
+        else:
+            if row_idx >= len(err):
+                continue
+            res = float(err[row_idx])
         groups.setdefault((ref_sat, f), []).append(
             (j_sat, integer_jump(res, lam, sigma)))
     for (ref_sat, f), items in groups.items():
