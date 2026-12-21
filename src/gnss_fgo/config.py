@@ -37,6 +37,7 @@ class TcConfig:
     amb_rw_sigma: float = 0.001    # carrier-phase ambiguity random walk σ [cyc/epoch] (> 0)
     armode: int = 2                # AR mode (0=off, 1=continuous, 2=fix-and-hold)
     fls_lag: float = 1.0           # FixedLagSmoother window [s]
+    factorization: str = "CHOLESKY"  # use "QR" if ill-conditioned
 
     # SD Doppler sigma [m/s] (env DOP_SIGMA0); 0.03 = mosaic-X5 open-sky velocity accuracy 3 cm/s RMS
     dop_sigma0: float = 0.03

@@ -150,7 +150,7 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     )
     tc.lever_arm_tc = gtsam.Point3(*tc.lever_arm)
     params = gtsam.ISAM2Params()
-    params.setFactorization("QR")
+    params.setFactorization(tc.cfg.factorization)
     params.setRelinearizeThreshold(0.01)
     params.relinearizeSkip = 1
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
