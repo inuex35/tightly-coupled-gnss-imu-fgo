@@ -126,8 +126,10 @@ class ClockEliminatingIfbBatch : public gtsam::NoiseModelFactor,
         this->noiseModel_.reset();
         return;
       }
-      auto unit = gtsam::Vector::Ones(static_cast<Eigen::Index>(n));
-      this->noiseModel_ = gtsam::gnss::independentNoise(unit, robust_);
+      auto unit = gtsam::noiseModel::Unit::Create(n);
+      this->noiseModel_ =
+          robust_ ? gtsam::noiseModel::Robust::Create(robust_, unit)
+                  : gtsam::SharedNoiseModel(unit);
     }
   }
 
