@@ -114,6 +114,10 @@ def test_rd_ifb_jacobians(use_arm):
         assert np.all(np.isfinite(err0))
 
 
+@pytest.mark.skipif(
+    not hasattr(gtsam, "ReceiverDifferencePseudorangeFactor"),
+    reason="Requires GTSAM PR #3034 ReceiverDifference* factors",
+)
 @pytest.mark.parametrize("use_arm", [False, True])
 def test_dd_free_optimization_matches_dd(use_arm):
     """Joint GPS + GLONASS FDMA optimization using only ReceiverDifference* matches DD."""
