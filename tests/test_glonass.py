@@ -127,3 +127,34 @@ def test_glonass_ddcp_factor_jacobians():
             v_pr_pose.insert(1, v_pose_ifb.atPose3(1))
             v_pr_pose.insert(4, 0.35)
             check_factor_jacobians(f_pr_arm, v_pr_pose, atol=2e-4)
+
+
+def test_batch_channel_difference_matches_per_satellite_bias():
+    from gnss_fgo import batch_graph as bg
+    from gnss_fgo.config import BatchConfig, TcConfig
+
+    cfg = BatchConfig(tc=TcConfig())
+    row = [0, 0, LAM_REF, LAM_TGT, 5, 1, 2, 3,
+           10, 4, 12, 7, 11, 2, 20, 3,
+           *SAT_REF_R, *SAT_TGT_R, *SAT_REF_B, *SAT_TGT_B, 5, 6]
+    graph = gtsam.NonlinearFactorGraph()
+    bg._append_dd_factors(graph, [], np.array([row]), BASE, cfg, lambda _: None)
+    values = gtsam.Values()
+    key = bg.X(0)
+    values.insert(key, BASE + np.array([310., -220., 4.]))
+    values.insert(bg.GLO_CODE_IFB(0), 0.35)
+    values.insert(bg.GLO_IFB(0), 0.025)
+    mode = gtsam.ClockElimination.Projection
+    code = gtsam.DoubleDifferencePseudorangeFactor(key, mode)
+    phase = gtsam.DoubleDifferenceCarrierPhaseFactor(key, mode)
+    for arc, channel, lam, sb, sr, pr, cp in [
+        (2, 1, LAM_REF, SAT_REF_B, SAT_REF_R, 6., 9.),
+        (3, -4, LAM_TGT, SAT_TGT_B, SAT_TGT_R, 5., 17.),
+    ]:
+        values.insert(bg.GLO_N(arc), 100. - arc)
+        code.add(DifferencedPseudorange(BASE, sb, sr), pr, cfg.sig_pr / np.sqrt(2),
+                 LinearBias(bg.GLO_CODE_IFB(0), channel))
+        phase.add(bg.GLO_N(arc), DifferencedCarrierPhase(lam, BASE, sb, sr),
+                  cp, cfg.sig_cp / np.sqrt(2), LinearBias(bg.GLO_IFB(0), channel))
+    for i, expected in enumerate((code, phase)):
+        np.testing.assert_allclose(graph.at(i).error(values), expected.error(values), rtol=1e-10)

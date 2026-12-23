@@ -6,8 +6,6 @@ import time
 import gtsam
 import numpy as np
 from gtsam.symbol_shorthand import B, N, V, X
-
-
 from gtsam import (
     ClockElimination,
     DoubleDifferenceCarrierPhaseFactor,
@@ -18,12 +16,7 @@ from gtsam import (
     SingleDifferenceDopplerFactorArm,
     gnss,
 )
-DifferencedCarrierPhase = gnss.DifferencedCarrierPhase
-DifferencedPseudorange = gnss.DifferencedPseudorange
-InterSatRangeRate = gnss.InterSatRangeRate
-LeverArm = gnss.LeverArm
-LinearBias = gnss.LinearBias
-RangeRate = gnss.RangeRate
+
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
     D_SATPOS, D_SATVEL, D_SNR, EPOCH, GLO_ARC_REF, GLO_ARC_TGT, GLO_CP_BR,
@@ -32,7 +25,7 @@ from .batch_preparation import (
     GLO_SAT_BR, GLO_SAT_BT, GLO_SAT_RR, GLO_SAT_RT, GLO_WEIGHT, LAM,
     PR_BR, PR_BT, PR_RR, PR_RT, SAT_BR, SAT_BT, SAT_RR, SAT_RT, WEIGHT,
 )
-from .factors import sd_doppler_sat_sigma
+from .factors import add_code, add_phase, sd_doppler_sat_sigma
 from .utils import (
     HUBER_K, enu_frame, geman_mcclure_noise, huber_noise,
     integrate_imu_segment, make_imu_params,
@@ -64,13 +57,13 @@ def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
         ir = int(np.argmin(sigmas))
         ref, s_ref = d[ir], sigmas[ir]
         rr = pos_fn(k)
-        ref_rate = RangeRate(
+        ref_rate = gnss.RangeRate(
             gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]), rr, 0.0)
         ref_rr = -float(ref[D_HZ]) * float(ref[D_LAM])
         meas = [
-            (InterSatRangeRate(
+            (gnss.InterSatRangeRate(
                 ref_rate,
-                RangeRate(gtsam.Point3(*t[D_SATPOS]),
+                gnss.RangeRate(gtsam.Point3(*t[D_SATPOS]),
                           gtsam.Point3(*t[D_SATVEL]), rr, 0.0)),
              ref_rr - (-float(t[D_HZ]) * float(t[D_LAM])),
              float(np.hypot(s_ref, s_t)))
@@ -134,9 +127,9 @@ def add_ambiguities(graph, init, rows, sig_amb):
     prior = gtsam.noiseModel.Isotropic.Sigma(1, sig_amb)
     for r in rows:
         lam = r[LAM]
-        _seed_amb(graph, init, seen, N(r[ARC_REF]), r[CP_RR], r[CP_BR],
+        _seed_amb(graph, init, seen, N(int(r[ARC_REF])), r[CP_RR], r[CP_BR],
                   r[PR_RR], r[PR_BR], lam, prior)
-        _seed_amb(graph, init, seen, N(r[ARC_TGT]), r[CP_RT], r[CP_BT],
+        _seed_amb(graph, init, seen, N(int(r[ARC_TGT])), r[CP_RT], r[CP_BT],
                   r[PR_RT], r[PR_BT], lam, prior)
     return seen
 
@@ -149,78 +142,59 @@ def _extract_robust(noise_model):
 def _append_dd_factors(graph, rows, glo_cp_rows, base, cfg, noise_fn,
                        lever=None, ecef_T_nav=None, idx=None):
     """Append DDPR/DDCP/GLONASS-IFB factors (point or lever-arm Pose3 variants)."""
-    arm = lever is not None
-    arm_obj = LeverArm(lever, ecef_T_nav) if arm else None
-    for r in rows:
-        k, lam, w = int(r[EPOCH]), float(r[LAM]), float(r[WEIGHT])
-        sr, st, sbr, sbt = sat_points(r)
+    arm = gnss.LeverArm(lever, ecef_T_nav) if lever is not None else None
+    mode = ClockElimination.DoubleDifference
+
+    def append(r, glo):
+        k = int(r[EPOCH])
+        if glo:
+            f, w = int(r[GLO_FREQ]), float(r[GLO_WEIGHT])
+            sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
+            # Each batch factor has one pair. Apply the channel difference once.
+            dch = float(r[GLO_DCH])
+            code_bias, phase_bias = (GLO_CODE_IFB(f), dch), (GLO_IFB(f), dch)
+            lam_r, lam_t = r[GLO_LAM_REF], r[GLO_LAM_TGT]
+            arc_r, arc_t = r[GLO_ARC_REF], r[GLO_ARC_TGT]
+            amb = GLO_N
+            pr, cp = r[GLO_PR_RR:GLO_PR_BT + 1], r[GLO_CP_RR:GLO_CP_BT + 1]
+        else:
+            w = float(r[WEIGHT])
+            sr, st, sbr, sbt = sat_points(r)
+            code_bias = phase_bias = None
+            lam_r = lam_t = r[LAM]
+            arc_r, arc_t = r[ARC_REF], r[ARC_TGT]
+            amb = N
+            pr, cp = r[PR_RR:PR_BT + 1], r[CP_RR:CP_BT + 1]
+
         if idx is not None:
             idx["pr"].append(graph.size())
-        sig_pr = float(cfg.sig_pr * w) / np.sqrt(2.0)
-        pr_rob = _extract_robust(noise_fn(cfg.sig_pr * w))
-        if arm:
-            pf = gtsam.DoubleDifferencePseudorangeFactorArm(
-                X(k), arm_obj, ClockElimination.DoubleDifference, pr_rob)
-        else:
-            pf = gtsam.DoubleDifferencePseudorangeFactor(
-                X(k), ClockElimination.DoubleDifference, pr_rob)
-        pf.add(DifferencedPseudorange(base, sbr, sr), float(r[PR_RR] - r[PR_BR]), sig_pr)
-        pf.add(DifferencedPseudorange(base, sbt, st), float(r[PR_RT] - r[PR_BT]), sig_pr)
+        sigma = cfg.sig_pr * w
+        robust = _extract_robust(noise_fn(sigma))
+        pf = (DoubleDifferencePseudorangeFactorArm(X(k), arm, mode, robust)
+              if arm is not None else DoubleDifferencePseudorangeFactor(X(k), mode, robust))
+        sd = sigma / np.sqrt(2.0)
+        add_code(pf, base, sbr, sr, pr[0] - pr[1], sd, code_bias)
+        add_code(pf, base, sbt, st, pr[2] - pr[3], sd)
         graph.add(pf)
-        if r[ARC_REF] >= 0:
-            if idx is not None:
-                idx["cp"].append(graph.size())
-            sig_cp = float(cfg.sig_cp * w) / np.sqrt(2.0)
-            cp_rob = _extract_robust(noise_fn(cfg.sig_cp * w))
-            if arm:
-                cf = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-                    X(k), arm_obj, ClockElimination.DoubleDifference, cp_rob)
-            else:
-                cf = gtsam.DoubleDifferenceCarrierPhaseFactor(
-                    X(k), ClockElimination.DoubleDifference, cp_rob)
-            cf.add(N(int(r[ARC_REF])), DifferencedCarrierPhase(lam, base, sbr, sr),
-                   float(r[CP_RR] - r[CP_BR]), sig_cp)
-            cf.add(N(int(r[ARC_TGT])), DifferencedCarrierPhase(lam, base, sbt, st),
-                   float(r[CP_RT] - r[CP_BT]), sig_cp)
-            graph.add(cf)
-    if glo_cp_rows is not None and len(glo_cp_rows):
-        for r in glo_cp_rows:
-            k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), float(r[GLO_WEIGHT])
-            sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
-            if idx is not None:
-                idx["pr"].append(graph.size())
-            sig_pr = float(cfg.sig_pr * w) / np.sqrt(2.0)
-            pr_rob = _extract_robust(noise_fn(cfg.sig_pr * w))
-            if arm:
-                pf = DoubleDifferencePseudorangeFactorArm(
-                    X(k), arm_obj, ClockElimination.DoubleDifference, pr_rob)
-            else:
-                pf = DoubleDifferencePseudorangeFactor(
-                    X(k), ClockElimination.DoubleDifference, pr_rob)
-            pf.add(DifferencedPseudorange(base, sbr, sr),
-                   float(r[GLO_PR_RR] - r[GLO_PR_BR]), sig_pr,
-                   LinearBias(GLO_CODE_IFB(f), float(r[GLO_DCH])))
-            pf.add(DifferencedPseudorange(base, sbt, st),
-                   float(r[GLO_PR_RT] - r[GLO_PR_BT]), sig_pr)
-            graph.add(pf)
-            if idx is not None:
-                idx["glo_cp"].append(graph.size())
-            sig_cp = float(cfg.sig_cp * w) / np.sqrt(2.0)
-            cp_rob = _extract_robust(noise_fn(cfg.sig_cp * w))
-            if arm:
-                cf = DoubleDifferenceCarrierPhaseFactorArm(
-                    X(k), arm_obj, ClockElimination.DoubleDifference, cp_rob)
-            else:
-                cf = DoubleDifferenceCarrierPhaseFactor(
-                    X(k), ClockElimination.DoubleDifference, cp_rob)
-            cf.add(GLO_N(int(r[GLO_ARC_REF])),
-                   DifferencedCarrierPhase(r[GLO_LAM_REF], base, sbr, sr),
-                   float(r[GLO_CP_RR] - r[GLO_CP_BR]), sig_cp,
-                   LinearBias(GLO_IFB(f), float(r[GLO_DCH])))
-            cf.add(GLO_N(int(r[GLO_ARC_TGT])),
-                   DifferencedCarrierPhase(r[GLO_LAM_TGT], base, sbt, st),
-                   float(r[GLO_CP_RT] - r[GLO_CP_BT]), sig_cp)
-            graph.add(cf)
+        if not glo and arc_r < 0:
+            return
+
+        if idx is not None:
+            idx["glo_cp" if glo else "cp"].append(graph.size())
+        sigma = cfg.sig_cp * w
+        robust = _extract_robust(noise_fn(sigma))
+        cf = (DoubleDifferenceCarrierPhaseFactorArm(X(k), arm, mode, robust)
+              if arm is not None else DoubleDifferenceCarrierPhaseFactor(X(k), mode, robust))
+        sd = sigma / np.sqrt(2.0)
+        add_phase(cf, amb(int(arc_r)), lam_r, base, sbr, sr, cp[0] - cp[1], sd, phase_bias)
+        add_phase(cf, amb(int(arc_t)), lam_t, base, sbt, st, cp[2] - cp[3], sd)
+        graph.add(cf)
+
+    for row in rows:
+        append(row, False)
+    if glo_cp_rows is not None:
+        for row in glo_cp_rows:
+            append(row, True)
 
 
 def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=None):
@@ -377,7 +351,7 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_nois
         idx["dop"].append(graph.size())
         idx["dop_k"].append(k)
         fac = SingleDifferenceDopplerFactorArm(
-            X(k), V(k), LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
+            X(k), V(k), gnss.LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
             dop_robust)
         for model, measured, sigma in meas_k:
             fac.add(model, measured, sigma)

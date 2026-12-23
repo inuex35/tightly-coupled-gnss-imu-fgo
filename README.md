@@ -4,7 +4,7 @@
 
 **Open-source tightly-coupled GNSS RTK + IMU factor-graph optimization**
 
-*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · ~2.5k LOC Python*
+*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · Python*
 
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
@@ -57,6 +57,10 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 ![nagoya_batch](docs/nagoya_batch.png)
 
 ## Quick start
+
+GLONASS processing requires a GTSAM Python build with `gnss.LinearBias` and
+per-satellite carrier wavelengths ([GTSAM PR #3048](https://github.com/borglab/gtsam/pull/3048)).
+If the installed wheel lacks these features, use a build containing the PR.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 

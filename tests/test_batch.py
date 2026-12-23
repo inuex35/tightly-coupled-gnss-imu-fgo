@@ -118,3 +118,17 @@ def test_batch_config_shares_tc_env(monkeypatch):
     assert np.isclose(cfg.tc.acc_noise, 2.89e-3)
     assert np.isclose(cfg.sig_cp, cfg.tc.err_a)
     assert np.isclose(cfg.sig_pr, cfg.tc.err_a * cfg.tc.err_eratio_pr)
+
+
+def test_seed_ambiguities_from_float_measurement_rows():
+    import gtsam
+    from gnss_fgo import batch_graph as bg, batch_preparation as bp
+
+    rows = np.zeros((2, bp.N_DD_COLS))
+    rows[:, [bp.LAM, bp.ARC_REF, bp.ARC_TGT]] = [0.25, 7, 8]
+    rows[:, [bp.CP_RR, bp.CP_RT, bp.PR_RR, bp.PR_RT]] = [11, 15, 10, 13]
+    graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
+    bg.add_ambiguities(graph, values, rows, 30.)
+    assert graph.size() == 2
+    assert values.atDouble(bg.N(7)) == 4
+    assert values.atDouble(bg.N(8)) == 8

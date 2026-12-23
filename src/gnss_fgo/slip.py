@@ -31,6 +31,7 @@ class SatStateMap:
     postfit_jump: dict = field(default_factory=dict)     # {(sat,f): integer jump [cyc]}
     ref_sats: dict = field(default_factory=dict)         # {sys_id: sat}
     maxout: int = 5
+    ifb: dict = field(default_factory=dict)  # (symbol, frequency) -> (key, generation)
 
     def get(self, sat: int, freq: int) -> SatState:
         key = (int(sat), int(freq))

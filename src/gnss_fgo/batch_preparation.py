@@ -6,13 +6,13 @@ import cssrlib.gnss as gn
 import cssrlib.rinex as rn
 import numpy as np
 from cssrlib.ephemeris import satposs
-from cssrlib.gnss import rSigRnx, sat2prn, uGNSS, uTYP
+from cssrlib.gnss import sat2prn, uGNSS, uTYP
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
 from .factors import dd_snr_weight, pick_ref_sat
 from .slip import detect_dop_slip, detect_gf_slip
-from .utils import auto_detect_signals_with_doppler, get_wavelengths
+from .utils import SYSTEMS, get_wavelengths, open_rinex
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
@@ -40,8 +40,6 @@ D_EPOCH, D_SAT, D_HZ, D_LAM, D_EL = 0, 1, 2, 3, 4
 D_SATPOS, D_SATVEL = slice(5, 8), slice(8, 11)
 D_SNR = 11
 N_DOP_COLS = 12
-
-SYSTEMS = (uGNSS.GPS, uGNSS.GAL, uGNSS.QZS, uGNSS.BDS, uGNSS.GLO)
 
 
 def _up(pos_ecef):
@@ -76,21 +74,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             elmin_deg=15.0, gf_jump=_TC_DEFAULTS.thres_slip,
             sigs_rover=None, sigs_base=None, log=print):
     """Decode the RINEX files and build the batch measurement arrays."""
-    nav_nf = 3
-    dec, decb = rn.rnxdec(), rn.rnxdec()
-    nav = gn.Nav(nf=nav_nf)
-    dec.decode_nav(nav_file, nav)
-    dec.decode_obsh(rover_obs)
-    decb.decode_obsh(base_obs)
-    nav.glo_ch.update(dec.glo_ch)
-    if sigs_rover is not None and sigs_base is not None:
-        dec.setSignals([rSigRnx(s) for s in sigs_rover])
-        decb.setSignals([rSigRnx(s) for s in sigs_base])
-    else:
-        sigs, sigsb = auto_detect_signals_with_doppler(
-            dec.sig_map, decb.sig_map, max_freq=nav_nf, systems=list(SYSTEMS))
-        dec.setSignals(sigs)
-        decb.setSignals(sigsb)
+    dec, decb, nav = open_rinex(rover_obs, base_obs, nav_file, sigs_rover, sigs_base)
     rb = np.asarray(base_ecef if base_ecef is not None else decb.pos, float)
     nav.rb = list(rb)
     nav.elmin = np.deg2rad(elmin_deg)
@@ -195,7 +179,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                     has_cp_t = (0.0 not in (obs.L[iut, f], obsb.L[irt, f])) and lam_t > 0.0
                     pr_vals = (obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f])
                     sat_xyz = (*dd.rs[iur, :3], *dd.rs[iut, :3], *dd.rsb[irr, :3], *dd.rsb[irt, :3])
-                    if has_cp_r and has_cp_t and (sys_ == uGNSS.GLO or lam_r > 0.0):
+                    if has_cp_r and has_cp_t:
                         a_tgt = arc(st, f, iut, irt)
                         used_now.append((st, f))
                         cp_vals = (obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,

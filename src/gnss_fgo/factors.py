@@ -13,12 +13,7 @@ from gtsam import (
     SingleDifferenceDopplerFactorArm,
     gnss,
 )
-DifferencedCarrierPhase = gnss.DifferencedCarrierPhase
-DifferencedPseudorange = gnss.DifferencedPseudorange
-InterSatRangeRate = gnss.InterSatRangeRate
-LeverArm = gnss.LeverArm
-LinearBias = gnss.LinearBias
-RangeRate = gnss.RangeRate
+
 from .utils import CAUCHY_K, get_wavelengths
 
 # ── Ambiguity seeding ─────────────────────────────────────────────────
@@ -138,32 +133,24 @@ def _is_bds_geo(prn_sat: int) -> bool:
     return prn <= 5 or 59 <= prn <= 63
 
 
-def _resolve_arc_amb_key(tc, graph, values, new_amb, existing_estimate, sat_id, freq):
-    """Return the active ambiguity symbol for (sat_id, freq).
-
-    Chains a random-walk ``BetweenFactorDouble`` step while the previous arc
-    symbol stays in the smoother, or allocates a fresh symbol if it was
-    marginalized out.
-    """
+def _resolve_arc_amb_key(ctx, sat_id, freq):
+    """Advance a live arc or reserve a fresh key after marginalization."""
     sf = (int(sat_id), int(freq))
-    if sf in new_amb:
-        return new_amb[sf]
+    if sf in ctx.new_amb:
+        return ctx.new_amb[sf]
+    tc, est = ctx.tc, ctx.existing_estimate
     st = tc._sat_states.get(sat_id, freq)
-    if (st.amb_key is not None
-            and existing_estimate is not None
-            and existing_estimate.exists(st.amb_key)):
-        k_old = st.amb_key
+    prev = st.amb_key
+    if prev is not None:
         st.amb_gen += 1
-        k_new = tc.N(sat_id, freq, st.amb_gen)
-        values.insert(k_new, existing_estimate.atDouble(k_old))
-        graph.add(gtsam.BetweenFactorDouble(
-            k_old, k_new, 0.0, tc._noise1(float(tc.cfg.amb_rw_sigma))))
-        new_amb[sf] = k_new
-        return k_new
-    if st.amb_key is not None:
+    key = tc.N(sat_id, freq, st.amb_gen)
+    if prev is not None and est is not None and est.exists(prev):
+        ctx.values.insert(key, est.atDouble(prev))
+        ctx.graph.add(gtsam.BetweenFactorDouble(prev, key, 0.0, tc._noise1(tc.cfg.amb_rw_sigma)))
+        ctx.new_amb[sf] = key
+    else:
         st.amb_key = None
-        st.amb_gen += 1
-    return tc.N(sat_id, freq, st.amb_gen)
+    return key
 
 
 @dataclass
@@ -173,45 +160,53 @@ class _DdGraphCtx:
     tc: object
     graph: object
     values: object
-    key_pose: int
-    lever: object
     existing_estimate: object
-    new_amb: dict
-    visible_sat_freqs: set
-    seeded_sat_freqs: set
+    new_amb: dict = field(default_factory=dict)
+    visible_sat_freqs: set = field(default_factory=set)
+    seeded_sat_freqs: set = field(default_factory=set)
     cp_factors: list = field(default_factory=list)
-    glo_ifb_keys: dict = field(default_factory=dict)
-    glo_code_ifb_keys: dict = field(default_factory=dict)
+    ifb_keys: dict = field(default_factory=dict)
+
+    def ifb_key(self, symbol, freq):
+        """Advance each GLONASS bias at most once per epoch."""
+        slot = (symbol, int(freq))
+        if slot in self.ifb_keys:
+            return self.ifb_keys[slot]
+        prior, walk = {"c": (2.0, 1e-3), "g": (0.5, 1e-4)}[symbol]
+        states = self.tc._sat_states.ifb
+        prev, generation = states.get(slot, (None, -1))
+        generation += 1
+        key = gtsam.symbol(symbol, (int(freq) << 20) | generation)
+        est = self.existing_estimate
+        if prev is not None and est is not None and est.exists(prev):
+            self.values.insert(key, est.atDouble(prev))
+            self.graph.add(gtsam.BetweenFactorDouble(prev, key, 0.0, self.tc._noise1(walk)))
+        else:
+            self.values.insert(key, 0.0)
+            self.graph.addPriorDouble(key, 0.0, self.tc._noise1(prior))
+        states[slot] = key, generation
+        self.ifb_keys[slot] = key
+        return key
 
 
-def _resolve_ifb_key(ctx: _DdGraphCtx, freq: int, cache: dict, state_attr: str,
-                     sym_char: str, prior_sigma: float, rw_sigma: float):
-    """Resolve or advance per-frequency IFB key for FixedLagSmoother."""
-    f = int(freq)
-    if f in cache:
-        return cache[f]
-    ifb_map = getattr(ctx.tc._sat_states, state_attr, None)
-    if ifb_map is None:
-        ifb_map = {}
-        setattr(ctx.tc._sat_states, state_attr, ifb_map)
-    prev_key, gen = ifb_map.get(f, (None, 0))
-    if (prev_key is not None and ctx.existing_estimate is not None
-            and ctx.existing_estimate.exists(prev_key)):
-        gen += 1
-        key_ifb = gtsam.symbol(sym_char, (f << 20) | gen)
-        ctx.values.insert(key_ifb, ctx.existing_estimate.atDouble(prev_key))
-        ctx.graph.add(gtsam.BetweenFactorDouble(
-            prev_key, key_ifb, 0.0, gtsam.noiseModel.Isotropic.Sigma(1, rw_sigma)))
-    else:
-        if prev_key is not None:
-            gen += 1
-        key_ifb = gtsam.symbol(sym_char, (f << 20) | gen)
-        ctx.values.insert(key_ifb, 0.0)
-        ctx.graph.addPriorDouble(
-            key_ifb, 0.0, gtsam.noiseModel.Isotropic.Sigma(1, prior_sigma))
-    ifb_map[f] = (key_ifb, gen)
-    cache[f] = key_ifb
-    return key_ifb
+def add_code(factor, base, sat_base, sat_rover, measured, sigma, bias=None):
+    model = gnss.DifferencedPseudorange(base, sat_base, sat_rover)
+    factor.add(model, measured, sigma, *_bias_args(bias))
+
+
+def add_phase(factor, key, wavelength, base, sat_base, sat_rover, measured, sigma, bias=None):
+    model = gnss.DifferencedCarrierPhase(wavelength, base, sat_base, sat_rover)
+    factor.add(key, model, measured, sigma, *_bias_args(bias))
+
+
+def _bias_args(bias):
+    """Optional (IFB key, channel coefficient) for GTSAM PR #3048."""
+    return () if bias is None else (gnss.LinearBias(*bias),)
+
+
+def _scalar_cauchy():
+    return gtsam.noiseModel.mEstimator.Cauchy.Create(
+        CAUCHY_K, gtsam.noiseModel.mEstimator.Base.ReweightScheme.Scalar)
 
 
 def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
@@ -225,15 +220,11 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
     nf = tc.nav.nf
     dt_s = float(tc._epoch_dt)
     snr_per_sat = max_snr_per_sat(obs, iu, nf) if snr is None else snr
-    ctx = _DdGraphCtx(
-        tc=tc, graph=graph, values=values, key_pose=key_pose, lever=lever,
-        existing_estimate=existing_estimate, new_amb={},
-        visible_sat_freqs=set(), seeded_sat_freqs=set(),
-    )
+    ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
     n_dd = 0
     sat_sys_for_obs = SAT_SYS_ARR[np.asarray(sat[:ns], dtype=np.int32)]
-    arm = LeverArm(lever, tc.ecef_T_nav)
-    robust = gtsam.noiseModel.mEstimator.Cauchy.Create(CAUCHY_K)
+    arm = gnss.LeverArm(lever, tc.ecef_T_nav)
+    robust = _scalar_cauchy()
     has_s_r, has_s_b = hasattr(obs, "S"), hasattr(obsb, "S")
     glo_ch = tc.nav.glo_ch or {}
 
@@ -246,6 +237,12 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         if ref_sat not in ir_map:
             continue
         is_glo = sys_id == uGNSS.GLO
+
+        def bias(symbol, freq, satellite):
+            if is_glo:
+                return ctx.ifb_key(symbol, freq), float(glo_ch.get(int(satellite), 0))
+            return None
+
         lams = get_wavelengths(obs_sd, ref_sat, glo_ch=tc.nav.glo_ch)
         ref_pt = gtsam.Point3(*rs[iu[ref_idx], :3])
         ref_base_pt = gtsam.Point3(*rsb[ir_map[ref_sat], :3])
@@ -276,31 +273,16 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     obs.S[iu[j_idx], f] if has_s_r else 0.0,
                     obsb.S[ir_map[j_sat], f] if has_s_b else 0.0,
                 )
-                sig_pr_ref = sd_obs_sigma(tc, True, snrs[0], snrs[1], dt_s)
-                sig_pr_tgt = sd_obs_sigma(tc, True, snrs[2], snrs[3], dt_s)
                 if f not in pr_batches:
                     pf = DoubleDifferencePseudorangeFactorArm(
                         key_pose, arm, ClockElimination.Projection, robust)
-                    if is_glo:
-                        key_cifb = _resolve_ifb_key(
-                            ctx, f, ctx.glo_code_ifb_keys, "glo_code_ifb", "c", 2.0, 1e-3)
-                        pf.add(DifferencedPseudorange(tc.base_pt, ref_base_pt, ref_pt),
-                               pr_obs[0] - pr_obs[1], sig_pr_ref,
-                               LinearBias(key_cifb, float(glo_ch.get(int(ref_sat), 0))))
-                    else:
-                        pf.add(DifferencedPseudorange(tc.base_pt, ref_base_pt, ref_pt),
-                               pr_obs[0] - pr_obs[1], sig_pr_ref)
+                    add_code(pf, tc.base_pt, ref_base_pt, ref_pt, pr_obs[0] - pr_obs[1],
+                             sd_obs_sigma(tc, True, *snrs[:2], dt_s),
+                             bias("c", f, ref_sat))
                     pr_batches[f] = pf
-                if is_glo:
-                    key_cifb = ctx.glo_code_ifb_keys[int(f)]
-                    pr_batches[f].add(
-                        DifferencedPseudorange(tc.base_pt, j_base_pt, j_pt),
-                        pr_obs[2] - pr_obs[3], sig_pr_tgt,
-                        LinearBias(key_cifb, float(glo_ch.get(int(j_sat), 0))))
-                else:
-                    pr_batches[f].add(
-                        DifferencedPseudorange(tc.base_pt, j_base_pt, j_pt),
-                        pr_obs[2] - pr_obs[3], sig_pr_tgt)
+                add_code(pr_batches[f], tc.base_pt, j_base_pt, j_pt, pr_obs[2] - pr_obs[3],
+                         sd_obs_sigma(tc, True, *snrs[2:], dt_s),
+                         bias("c", f, j_sat))
                 n_dd += 1
                 if obs_sd.L[ref_idx, f] == 0 or obs_sd.L[j_idx, f] == 0:
                     continue
@@ -322,10 +304,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                     continue
                 ctx.visible_sat_freqs.add((int(ref_sat), int(f)))
                 ctx.visible_sat_freqs.add((int(j_sat), int(f)))
-                key_n_ref = _resolve_arc_amb_key(
-                    ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, ref_sat, f)
-                key_n_j = _resolve_arc_amb_key(
-                    ctx.tc, ctx.graph, ctx.values, ctx.new_amb, ctx.existing_estimate, j_sat, f)
+                key_n_ref = _resolve_arc_amb_key(ctx, ref_sat, f)
+                key_n_j = _resolve_arc_amb_key(ctx, j_sat, f)
                 init_dd_ambiguity_priors(
                     ctx.tc, ctx.graph, ctx.values, ctx.new_amb,
                     ctx.existing_estimate, f, lam_ref,
@@ -337,31 +317,13 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                 if f not in cp_batches:
                     cf = DoubleDifferenceCarrierPhaseFactorArm(
                         key_pose, arm, ClockElimination.Projection, robust)
-                    if is_glo:
-                        key_ifb = _resolve_ifb_key(
-                            ctx, f, ctx.glo_ifb_keys, "glo_ifb", "g", 0.5, 1e-4)
-                        cf.add(key_n_ref,
-                               DifferencedCarrierPhase(lam_ref, tc.base_pt, ref_base_pt, ref_pt),
-                               cp_obs[0] - cp_obs[1], sig_cp_ref,
-                               LinearBias(key_ifb, float(glo_ch.get(int(ref_sat), 0))))
-                    else:
-                        cf.add(key_n_ref,
-                               DifferencedCarrierPhase(lam_ref, tc.base_pt, ref_base_pt, ref_pt),
-                               cp_obs[0] - cp_obs[1], sig_cp_ref)
+                    add_phase(cf, key_n_ref, lam_ref, tc.base_pt, ref_base_pt, ref_pt,
+                              cp_obs[0] - cp_obs[1], sig_cp_ref, bias("g", f, ref_sat))
                     cp_batches[f] = [cf, 0]
                 cf, row_idx = cp_batches[f]
-                if is_glo:
-                    key_ifb = ctx.glo_ifb_keys[int(f)]
-                    cf.add(key_n_j,
-                           DifferencedCarrierPhase(lam_j, tc.base_pt, j_base_pt, j_pt),
-                           cp_obs[2] - cp_obs[3], sig_cp_tgt,
-                           LinearBias(key_ifb, float(glo_ch.get(int(j_sat), 0))))
-                    lam_meta = 0.0
-                else:
-                    cf.add(key_n_j,
-                           DifferencedCarrierPhase(lam_j, tc.base_pt, j_base_pt, j_pt),
-                           cp_obs[2] - cp_obs[3], sig_cp_tgt)
-                    lam_meta = float(lam_j)
+                add_phase(cf, key_n_j, lam_j, tc.base_pt, j_base_pt, j_pt,
+                          cp_obs[2] - cp_obs[3], sig_cp_tgt, bias("g", f, j_sat))
+                lam_meta = 0.0 if is_glo else float(lam_j)
                 sigma_cp = dd_obs_sigma(tc, False, snrs, dt_s)
                 ctx.cp_factors.append(
                     (int(ref_sat), int(j_sat), int(f), lam_meta, float(sigma_cp),
@@ -438,19 +400,19 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el,
     key_idx = int(key_idx)
     lever = np.asarray(tc.lever_arm_tc, dtype=float)
     rr = np.asarray(pred_ecef, dtype=float)
-    ref_rate = RangeRate(
+    ref_rate = gnss.RangeRate(
         np.asarray(ref[1], dtype=float), np.asarray(ref[2], dtype=float), rr, 0.0)
     ref_rr = -ref[3] * ref[4]
-    arm = LeverArm(lever, omega, tc.ecef_T_nav)
-    robust = gtsam.noiseModel.mEstimator.Cauchy.Create(CAUCHY_K)
+    arm = gnss.LeverArm(lever, omega, tc.ecef_T_nav)
+    robust = _scalar_cauchy()
     sd_dop = SingleDifferenceDopplerFactorArm(tc.Pose(key_idx), tc.Vel(key_idx), arm, robust)
     n_meas = 0
     for row, sig in zip(rows, sigmas):
         if row is not ref:
             sd_dop.add(
-                InterSatRangeRate(
+                gnss.InterSatRangeRate(
                     ref_rate,
-                    RangeRate(np.asarray(row[1], dtype=float),
+                    gnss.RangeRate(np.asarray(row[1], dtype=float),
                               np.asarray(row[2], dtype=float), rr, 0.0)),
                 ref_rr - (-row[3] * row[4]),
                 float(np.hypot(sigma_ref, sig)))

@@ -8,7 +8,8 @@ from typing import List, Tuple
 
 import gtsam
 import numpy as np
-from cssrlib.gnss import ecef2pos, sat2prn, uGNSS, uTYP
+import cssrlib.rinex as rn
+from cssrlib.gnss import Nav, rSigRnx, ecef2pos, sat2prn, uGNSS, uTYP
 
 
 # ── Env parsing ───────────────────────────────────────────────────────
@@ -247,6 +248,29 @@ def estimate_stationary_bias(
 # ── RINEX signal auto-detection ───────────────────────────────────────
 
 _BAND_PRIORITY = (1, 2, 5, 7, 6, 8, 3, 4, 9)
+
+
+SYSTEMS = (uGNSS.GPS, uGNSS.GAL, uGNSS.QZS, uGNSS.BDS, uGNSS.GLO)
+
+
+def open_rinex(rover_obs, base_obs, nav_file, sigs_rover=None, sigs_base=None):
+    """Open paired receivers with a shared signal plan and GLONASS channels."""
+    nav_nf = 3
+    dec, decb = rn.rnxdec(), rn.rnxdec()
+    nav = Nav(nf=nav_nf)
+    dec.decode_nav(nav_file, nav)
+    dec.decode_obsh(rover_obs)
+    decb.decode_obsh(base_obs)
+    nav.glo_ch.update(dec.glo_ch)
+    if sigs_rover is not None and sigs_base is not None:
+        sigs = [rSigRnx(s) for s in sigs_rover]
+        sigsb = [rSigRnx(s) for s in sigs_base]
+    else:
+        sigs, sigsb = auto_detect_signals_with_doppler(
+            dec.sig_map, decb.sig_map, max_freq=nav_nf, systems=list(SYSTEMS))
+    dec.setSignals(sigs)
+    decb.setSignals(sigsb)
+    return dec, decb, nav
 
 
 def _group_by_band(sigs, typ):
