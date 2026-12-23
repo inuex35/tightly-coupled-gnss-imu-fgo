@@ -65,12 +65,12 @@ pixi install
 pixi run install-py
 ```
 
-Or with `uv` (requires `g++`, `cmake`, and `libboost-dev`):
+Or with `uv`:
 
 ```bash
 uv venv && source .venv/bin/activate
-uv pip install gtsam-develop scikit-build-core ninja
-uv pip install --no-build-isolation -e .
+uv pip install gtsam-develop
+uv pip install -e .
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):

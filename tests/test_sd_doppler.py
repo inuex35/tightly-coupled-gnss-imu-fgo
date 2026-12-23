@@ -1,4 +1,4 @@
-"""Unit tests for upstream gtsam PR #3030 SingleDifferenceDopplerFactor / Arm."""
+"""Unit tests for upstream GTSAM SingleDifferenceDopplerFactor / Arm."""
 
 import gtsam
 import numpy as np

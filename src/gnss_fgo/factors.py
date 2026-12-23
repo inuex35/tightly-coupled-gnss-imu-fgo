@@ -217,7 +217,7 @@ def _resolve_ifb_key(ctx: _DdGraphCtx, freq: int, cache: dict, state_attr: str,
 def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                      rs, rsb, sat, el, iu, ir_map,
                      key_pose, lever, existing_estimate=None, snr=None):
-    """Build batched C++ DDPR + DDCP factors (PR #3030 API + batched IFB)."""
+    """Build batched GTSAM DDPR + DDCP factors (with LinearBias for GLONASS IFB)."""
     ns = len(sat)
     tc._last_cp_factors = []
     if ns == 0 or obsb is None or obs_sd is None:
