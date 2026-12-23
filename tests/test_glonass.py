@@ -54,6 +54,15 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert values.exists(gtsam.symbol('g', 0))
     assert values.exists(gtsam.symbol('c', 0))
 
+    # Missing phase on the highest satellite must not suppress the other pair.
+    obs_sd.L[0, 0] = 0.
+    n_dd, vis, _ = factors.build_dd_factors(
+        tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, obs_sd,
+        rs, rs, sats, np.array([1.0, 0.7, 0.5]), iu, ir_map,
+        gtsam.symbol('x', 1), np.zeros(3))
+    assert n_dd == 3
+    assert vis == {(int(s), 0) for s in sats[1:]}
+
     seq_dop = factors._doppler_rows(tc, obs, obs_sd, rs, vs, sats, np.ones(n), iu)
     batch_dop = []
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
@@ -129,22 +138,23 @@ def test_glonass_ddcp_factor_jacobians():
             check_factor_jacobians(f_pr_arm, v_pr_pose, atol=2e-4)
 
 
-def test_batch_channel_difference_matches_per_satellite_bias():
+def test_batch_projection_matches_two_satellite_dd():
     from gnss_fgo import batch_graph as bg
     from gnss_fgo.config import BatchConfig, TcConfig
 
     cfg = BatchConfig(tc=TcConfig())
-    row = [0, 0, LAM_REF, LAM_TGT, 5, 1, 2, 3,
-           10, 4, 12, 7, 11, 2, 20, 3,
-           *SAT_REF_R, *SAT_TGT_R, *SAT_REF_B, *SAT_TGT_B, 5, 6]
+    rows = np.array([
+        [0, uGNSS.GLO, 0, 5, 2, LAM_REF, 2, 1, 6, 9, *SAT_REF_R, *SAT_REF_B],
+        [0, uGNSS.GLO, 0, 6, 3, LAM_TGT, 2, -4, 5, 17, *SAT_TGT_R, *SAT_TGT_B],
+    ])
     graph = gtsam.NonlinearFactorGraph()
-    bg._append_dd_factors(graph, [], np.array([row]), BASE, cfg, lambda _: None)
+    bg._append_projected_factors(graph, rows, BASE, cfg, None)
     values = gtsam.Values()
     key = bg.X(0)
     values.insert(key, BASE + np.array([310., -220., 4.]))
     values.insert(bg.GLO_CODE_IFB(0), 0.35)
     values.insert(bg.GLO_IFB(0), 0.025)
-    mode = gtsam.ClockElimination.Projection
+    mode = gtsam.ClockElimination.DoubleDifference
     code = gtsam.DoubleDifferencePseudorangeFactor(key, mode)
     phase = gtsam.DoubleDifferenceCarrierPhaseFactor(key, mode)
     for arc, channel, lam, sb, sr, pr, cp in [
@@ -152,9 +162,20 @@ def test_batch_channel_difference_matches_per_satellite_bias():
         (3, -4, LAM_TGT, SAT_TGT_B, SAT_TGT_R, 5., 17.),
     ]:
         values.insert(bg.GLO_N(arc), 100. - arc)
-        code.add(DifferencedPseudorange(BASE, sb, sr), pr, cfg.sig_pr / np.sqrt(2),
+        code.add(DifferencedPseudorange(BASE, sb, sr), pr, cfg.sig_pr * 2,
                  LinearBias(bg.GLO_CODE_IFB(0), channel))
         phase.add(bg.GLO_N(arc), DifferencedCarrierPhase(lam, BASE, sb, sr),
-                  cp, cfg.sig_cp / np.sqrt(2), LinearBias(bg.GLO_IFB(0), channel))
+                  cp, cfg.sig_cp * 2, LinearBias(bg.GLO_IFB(0), channel))
     for i, expected in enumerate((code, phase)):
         np.testing.assert_allclose(graph.at(i).error(values), expected.error(values), rtol=1e-10)
+
+
+def test_pair_preserves_receiver_order_and_fdma_wavelengths():
+    rover = types.SimpleNamespace(P=np.array([[10.], [20.]]), L=np.array([[1.], [2.]]),
+                                  S=np.array([[35.], [45.]]))
+    base = types.SimpleNamespace(P=np.array([[30.], [40.]]), L=np.array([[3.], [4.]]))
+    a, b = factors.ReceiverRows(1, 0), factors.ReceiverRows(0, 1)
+    assert a.code(rover, base, 0) + b.code(rover, base, 0) == (20., 30., 10., 40.)
+    assert a.snr(rover, base, 0) + b.snr(rover, base, 0) == (45., 0., 35., 0.)
+    assert a.phase_m(rover, base, 0, LAM_REF) + b.phase_m(rover, base, 0, LAM_TGT) == (
+        2 * LAM_REF, 3 * LAM_REF, LAM_TGT, 4 * LAM_TGT)

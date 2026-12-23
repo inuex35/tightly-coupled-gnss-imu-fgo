@@ -16,7 +16,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## What's inside
 
-- **RTK**: Double-differenced pseudorange & carrier-phase factors with robust noise
+- **RTK**: Clock projection for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
 - **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
@@ -24,7 +24,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## Results
 
-Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default settings:
+These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the migration to reference-free code and phase processing.
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
 
@@ -93,7 +93,21 @@ meas = prepare("rover.obs", "base.obs", "base.nav")
 res = run_batch(meas, load_imu_csv("imu.csv"))  # res["tc_fix"], res["fix"]
 ```
 
+Batch cache version 2 stores one row per satellite and signal. Older pair-based
+caches lack individual signal weights and GLONASS channels. Set `CACHE` to a new
+path to regenerate observations from RINEX. The output `cp_res` contains one
+projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
+
 ## Architecture
+
+Both pipelines use GTSAM clock projection per constellation and frequency.
+`AmbiguityGraph` supplies the integer cycle basis. Batch AR projects selected
+arc covariances onto these cycles and merges consistent integer constraints
+across epochs. A batch FIX requires at least four independent differences
+and four satellites. The residual spread within each resolved component must
+be at most 5 cm. GLONASS ambiguities remain float. Doppler still uses explicit
+satellite differences in both pipelines.
+
 
 Flat module layout under `src/gnss_fgo/`:
 

@@ -6,35 +6,22 @@ import cssrlib.gnss as gn
 import cssrlib.rinex as rn
 import numpy as np
 from cssrlib.ephemeris import satposs
-from cssrlib.gnss import sat2prn, uGNSS, uTYP
+from cssrlib.gnss import sat2prn, uGNSS
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
-from .factors import dd_snr_weight, pick_ref_sat
+from .factors import ReceiverRows, _is_bds_geo, sd_snr_weight, doppler_observation
 from .slip import detect_dop_slip, detect_gf_slip
 from .utils import SYSTEMS, get_wavelengths, open_rinex
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
 
-EPOCH, FREQ, LAM, WEIGHT, ARC_REF, ARC_TGT = 0, 1, 2, 3, 4, 5
-PR_RR, PR_BR, PR_RT, PR_BT = 6, 7, 8, 9          # pseudoranges [m]: rover/base x ref/tgt
-CP_RR, CP_BR, CP_RT, CP_BT = 10, 11, 12, 13      # carriers [m]
-SAT_RR, SAT_RT, SAT_BR, SAT_BT = (slice(14, 17), slice(17, 20),   # sat ECEF at rover
-                                  slice(20, 23), slice(23, 26))   # / base signal time
-SATNO_REF = 26
-SATNO_TGT = 27
-N_DD_COLS = 28
-
-GLO_EPOCH, GLO_FREQ, GLO_LAM_REF, GLO_LAM_TGT, GLO_DCH, GLO_WEIGHT = 0, 1, 2, 3, 4, 5
-GLO_ARC_REF, GLO_ARC_TGT = 6, 7
-GLO_PR_RR, GLO_PR_BR, GLO_PR_RT, GLO_PR_BT = 8, 9, 10, 11
-GLO_CP_RR, GLO_CP_BR, GLO_CP_RT, GLO_CP_BT = 12, 13, 14, 15
-GLO_SAT_RR, GLO_SAT_RT, GLO_SAT_BR, GLO_SAT_BT = (
-    slice(16, 19), slice(19, 22), slice(22, 25), slice(25, 28)
-)
-GLO_SATNO_REF, GLO_SATNO_TGT = 28, 29
-N_GLO_DD_COLS = 30
+# A row holds one rover-minus-base observation. ARC < 0 denotes code only.
+EPOCH, SYSTEM, FREQ, SAT, ARC, LAM, WEIGHT, CHANNEL, CODE, PHASE = range(10)
+SAT_ROVER, SAT_BASE = slice(10, 13), slice(13, 16)
+N_COLS = 16
+CACHE_VERSION = 2
 
 D_EPOCH, D_SAT, D_HZ, D_LAM, D_EL = 0, 1, 2, 3, 4
 D_SATPOS, D_SATVEL = slice(5, 8), slice(8, 11)
@@ -58,16 +45,9 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
         el = np.arcsin(los @ up / np.linalg.norm(los))
         if el < elmin:
             continue
-        has_s = hasattr(obs, "S")
-        ch = (glo_ch or {}).get(s, 0) if sys_ == uGNSS.GLO else 0
-        for f in range(obs.D.shape[1]):
-            if obs.D[i, f] != 0.0:
-                lam = obs.sig[sys_][uTYP.L][f].wavelength(ch)
-                if lam <= 0.0:
-                    continue
-                snr = float(obs.S[i, f]) if has_s else 0.0
-                out.append((k, s, obs.D[i, f], lam, el, *rs[i, :3], *vs[i, :3], snr))
-                break
+        row = doppler_observation(obs, obs, rs, vs, i, s, glo_ch, obs.D.shape[1])
+        if row is not None:
+            out.append((k, s, row.hz, row.wavelength, el, *row.position, *row.velocity, row.snr))
 
 
 def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
@@ -84,7 +64,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     nav.x[0:3] = pos0
     up = _up(pos0)
 
-    rows, pr_rows, glo_cp_rows, dop, tow = [], [], [], [], []
+    rows, dop, tow = [], [], []
     arc_of, last_used, last_gf, last_dop = {}, {}, {}, {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
@@ -132,93 +112,62 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
                 arc_of[key], n_arc = n_arc, n_arc + 1
             return arc_of[key]
 
-        by_sys = {}
-        for kk, s in enumerate(dd.sat):
-            sys_ = sat2prn(int(s))[0]
-            if sys_ in SYSTEMS and dd.el[kk] >= nav.elmin:
-                by_sys.setdefault(sys_, []).append(kk)
-        used_now = []
-        n_f = min(nav.nf, obs.P.shape[1], obsb.P.shape[1])
-        has_sr, has_sb = hasattr(obs, "S"), hasattr(obsb, "S")
-        for sys_, ks in by_sys.items():
-            for f in range(n_f):
-                if sys_ == uGNSS.GLO:
-                    ok = [kk for kk in ks
-                          if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f])]
-                else:
-                    ok = [kk for kk in ks
-                          if 0.0 not in (obs.P[dd.iu[kk], f], obsb.P[dd.ir[kk], f],
-                                         obs.L[dd.iu[kk], f], obsb.L[dd.ir[kk], f])]
-                if len(ok) < 2:
+        groups = {}
+        for i, satellite in enumerate(dd.sat):
+            s = int(satellite)
+            system = sat2prn(s)[0]
+            if system not in SYSTEMS or dd.el[i] < nav.elmin or (system == uGNSS.BDS and _is_bds_geo(s)):
+                continue
+            pair = ReceiverRows(dd.iu[i], dd.ir[i])
+            wavelengths = get_wavelengths(obs, s, glo_ch=nav.glo_ch)
+            channel = (nav.glo_ch or {}).get(s, 0) if system == uGNSS.GLO else 0
+            for f in range(min(nav.nf, obs.P.shape[1], obsb.P.shape[1])):
+                pr, pb = pair.code(obs, obsb, f)
+                if not pr or not pb:
                     continue
-                def _eff_snr(kk):
-                    s_r = obs.S[dd.iu[kk], f] if has_sr else 0.0
-                    s_b = obsb.S[dd.ir[kk], f] if has_sb else 0.0
-                    return min(s_r, s_b) if s_r > 0 and s_b > 0 else max(s_r, s_b)
-                ridx = pick_ref_sat(
-                    ok, sat_of=lambda kk: dd.sat[kk],
-                    el_of=lambda kk: dd.el[kk], snr_of=_eff_snr, sys_id=sys_)
-                sr, iur, irr = int(dd.sat[ridx]), dd.iu[ridx], dd.ir[ridx]
-                lam_r = get_wavelengths(obs, sr, glo_ch=nav.glo_ch)[f]
-                has_cp_r = (0.0 not in (obs.L[iur, f], obsb.L[irr, f])) and lam_r > 0.0
-                a_ref = arc(sr, f, iur, irr) if has_cp_r else -1
-                if has_cp_r:
-                    used_now.append((sr, f))
-                for kk in ok:
-                    if kk == ridx:
-                        continue
-                    st, iut, irt = int(dd.sat[kk]), dd.iu[kk], dd.ir[kk]
-                    snrs = (
-                        obs.S[iur, f] if has_sr else 0.0,
-                        obsb.S[irr, f] if has_sb else 0.0,
-                        obs.S[iut, f] if has_sr else 0.0,
-                        obsb.S[irt, f] if has_sb else 0.0,
-                    )
-                    w = dd_snr_weight(snrs)
-                    lam_t = get_wavelengths(obs, st, glo_ch=nav.glo_ch)[f] if sys_ == uGNSS.GLO else lam_r
-                    has_cp_t = (0.0 not in (obs.L[iut, f], obsb.L[irt, f])) and lam_t > 0.0
-                    pr_vals = (obs.P[iur, f], obsb.P[irr, f], obs.P[iut, f], obsb.P[irt, f])
-                    sat_xyz = (*dd.rs[iur, :3], *dd.rs[iut, :3], *dd.rsb[irr, :3], *dd.rsb[irt, :3])
-                    if has_cp_r and has_cp_t:
-                        a_tgt = arc(st, f, iut, irt)
-                        used_now.append((st, f))
-                        cp_vals = (obs.L[iur, f] * lam_r, obsb.L[irr, f] * lam_r,
-                                   obs.L[iut, f] * lam_t, obsb.L[irt, f] * lam_t)
-                        if sys_ == uGNSS.GLO:
-                            glo_ch_map = nav.glo_ch or {}
-                            dch = float(glo_ch_map.get(sr, 0) - glo_ch_map.get(st, 0))
-                            glo_cp_rows.append((
-                                k, f, lam_r, lam_t, dch, w, a_ref, a_tgt,
-                                *pr_vals, *cp_vals, *sat_xyz, sr, st))
-                        else:
-                            rows.append((
-                                k, f, lam_r, w, a_ref, a_tgt,
-                                *pr_vals, *cp_vals, *sat_xyz, sr, st))
-                    else:
-                        pr_rows.append((
-                            k, f, 0.0, w, -1, -1,
-                            *pr_vals, 0.0, 0.0, 0.0, 0.0, *sat_xyz, sr, st))
-        for key in used_now:
-            last_used[key] = k
-    out = dict(rows=np.array(rows, dtype=float).reshape(-1, N_DD_COLS),
-               pr_rows=np.array(pr_rows, dtype=float).reshape(-1, N_DD_COLS),
-               glo_cp_rows=np.array(glo_cp_rows, dtype=float).reshape(-1, N_GLO_DD_COLS),
+                lam = wavelengths[f] if f < len(wavelengths) else 0.
+                cr, cb = pair.phase_m(obs, obsb, f, lam) if lam > 0 else (0., 0.)
+                weight = sd_snr_weight(pair.snr(obs, obsb, f))
+                groups.setdefault((system, f), []).append(
+                    (s, pair, lam, weight, channel, pr - pb, cr - cb if cr and cb else None))
+
+        for (system, f), group in sorted(groups.items()):
+            if len(group) < 2:
+                continue
+            use_phase = sum(item[-1] is not None for item in group) >= 2
+            for s, pair, lam, weight, ch, code, phase in group:
+                a = -1
+                if use_phase and phase is not None:
+                    a = arc(s, f, *pair)
+                    last_used[s, f] = k
+                rows.append((k, system, f, s, a, lam, weight, ch, code, phase or 0.,
+                             *dd.rs[pair.rover, :3], *dd.rsb[pair.base, :3]))
+    out = dict(rows=np.array(rows, dtype=float).reshape(-1, N_COLS),
                dop=np.array(dop, dtype=float).reshape(-1, N_DOP_COLS),
                tow=np.array(tow), rb=rb, pos0=pos0)
-    log(f"front end: {len(tow)} epochs, {len(rows)} DD rows, {len(glo_cp_rows)} GLO CP rows, "
-        f"{len(pr_rows)} PR-only rows, {len(dop)} Doppler rows, {n_arc} arcs ({time.perf_counter() - t0:.1f}s)")
+    log(f"front end: {len(tow)} epochs, {len(rows)} satellite rows, "
+        f"{len(dop)} Doppler rows, {n_arc} arcs ({time.perf_counter() - t0:.1f}s)")
     return out
 
 
 def save(path, data):
-    np.savez_compressed(path, **data)
+    np.savez_compressed(path, cache_version=CACHE_VERSION, **data)
 
 
 def load(path):
-    z = np.load(path)
-    out = {key: z[key] for key in ("rows", "pr_rows", "dop", "tow", "rb", "pos0")}
-    out["glo_cp_rows"] = (
-        z["glo_cp_rows"] if "glo_cp_rows" in z
-        else np.zeros((0, N_GLO_DD_COLS), dtype=float)
-    )
-    return out
+    with np.load(path) as z:
+        if z.get("cache_version") != CACHE_VERSION:
+            raise ValueError("Incompatible batch cache. Rebuild from RINEX with prepare() and a new CACHE path.")
+        return {key: z[key] for key in ("rows", "dop", "tow", "rb", "pos0")}
+
+
+def observation_groups(rows):
+    """Contiguous slices sharing an epoch, constellation and frequency."""
+    if rows.ndim != 2 or rows.shape[1] != N_COLS:
+        raise ValueError("Expected satellite rows from prepare(), rebuild legacy DD caches")
+    if np.any(np.diff(rows[:, EPOCH]) < 0):
+        raise ValueError("Satellite rows must be sorted by epoch")
+    boundaries = np.flatnonzero(np.any(rows[1:, :3] != rows[:-1, :3], axis=1)) + 1
+    for group in np.split(rows, boundaries):
+        if len(group):
+            yield group

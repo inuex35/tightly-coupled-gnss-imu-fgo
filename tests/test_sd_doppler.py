@@ -212,3 +212,20 @@ def test_batch_graph_residuals_with_batched_sd_doppler():
     assert pr_r.size == 0 and cp_r.size == 0
     assert dop_r.shape == (2,)
     assert np.all(np.isfinite(dop_r))
+
+
+def test_shared_doppler_uses_strongest_reference_and_each_wavelength():
+    from gnss_fgo.factors import DopplerObservation, fill_sd_doppler
+
+    rows = [
+        DopplerObservation(7, SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
+        DopplerObservation(2, SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
+    ]
+    factor = SingleDifferenceDopplerFactor(0, None)
+    assert fill_sd_doppler(factor, rows, RECEIVER_POS, SIGMA) == 2
+    expected = _make_sd(0, -350., 500., LAMBDA_L5, LAMBDA_L1,
+                        SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
+                        sigma=SIGMA * np.sqrt(11.))
+    values = gtsam.Values()
+    values.insert(0, np.array([2., 3., 4.]))
+    np.testing.assert_allclose(factor.error(values), expected.error(values), rtol=1e-12)

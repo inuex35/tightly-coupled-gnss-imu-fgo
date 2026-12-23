@@ -129,12 +129,6 @@ def geman_mcclure_noise(sigma: float, c: float):
     return _robust_noise(sigma, c, gtsam.noiseModel.mEstimator.GemanMcClure)
 
 
-def sorted_amb_items(amb_dict):
-    """Deterministic ``(sat, freq) -> key`` iteration sorted by sat then freq."""
-    return sorted(amb_dict.items(),
-                  key=lambda item: (int(item[0][0]), int(item[0][1])))
-
-
 # ── IMU preintegration helpers ────────────────────────────────────────
 
 # 1. Sensor datasheet specs (Tamagawa TAG300N1 / ADIS16505-2)

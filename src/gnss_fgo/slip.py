@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Optional
 
+import numpy as np
 from cssrlib.gnss import time2gpst
 
 from .utils import get_wavelengths
@@ -29,7 +30,6 @@ class SatStateMap:
     prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): gf [m]}
     prev_dop_phi: dict = field(default_factory=dict)     # {(sat,f): (L, D, tow)}
     postfit_jump: dict = field(default_factory=dict)     # {(sat,f): integer jump [cyc]}
-    ref_sats: dict = field(default_factory=dict)         # {sys_id: sat}
     maxout: int = 5
     ifb: dict = field(default_factory=dict)  # (symbol, frequency) -> (key, generation)
 
@@ -106,56 +106,29 @@ def integer_jump(res_m, lam, sigma_m, z=_POSTFIT_Z):
 
 
 def detect_postfit_slips(tc, est, cp_factors):
-    """Post-fit DDCP integer-jump check; returns (flagged, reset) (sat, freq) sets.
+    """Compare each projected phase residual to the group median in meters.
 
-    A slip of k cycles leaves a DDCP residual of exactly k*lam (within noise);
-    multipath or position error does not. If every pair of a (ref, freq) group
-    jumps, the reference arc is blamed. A jump is reset only when the same k
-    is seen on two consecutive epochs (a single epoch is left to the M-estimator).
+    At least three satellites are needed to attribute a jump. Require the same
+    integer jump on consecutive epochs before resetting the arc.
     """
-    jumps, groups, err_cache, max_row = {}, {}, {}, {}
-    for entry in cp_factors:
-        fid = id(entry[5])
-        row_idx = entry[6] if len(entry) > 6 else 0
-        if row_idx > max_row.get(fid, -1):
-            max_row[fid] = row_idx
-    for entry in cp_factors:
-        ref_sat, j_sat, f, lam, sigma, factor = entry[:6]
-        row_idx = entry[6] if len(entry) > 6 else 0
-        if lam <= 0.0:
+    jumps = {}
+    for factor, freq, lam, rows in cp_factors:
+        if len(rows) < 3:
             continue
-        fid = id(factor)
-        if fid not in err_cache:
-            try:
-                err_cache[fid] = factor.unwhitenedError(est)
-            except RuntimeError:
-                err_cache[fid] = None
-        err = err_cache[fid]
-        if err is None:
+        try:
+            err = factor.unwhitenedError(est)
+        except RuntimeError:
             continue
-        # ClockElimination::Projection returns n whitened rows (ref at 0, targets at row_idx+1);
-        # reconstruct the exact DD residual in meters: sigma_ref*e[0] - sigma_tgt*e[row_idx+1].
-        if len(entry) >= 9 and len(err) == max_row[fid] + 2:
-            if row_idx + 1 >= len(err):
-                continue
-            sig_ref, sig_tgt = entry[7], entry[8]
-            res = float(err[0] * sig_ref - err[row_idx + 1] * sig_tgt)
-        else:
-            if row_idx >= len(err):
-                continue
-            res = float(err[row_idx])
-        groups.setdefault((ref_sat, f), []).append(
-            (j_sat, integer_jump(res, lam, sigma)))
-    for (ref_sat, f), items in groups.items():
-        if len(items) >= 2 and all(k != 0 for _, k in items):
-            ks = {k for _, k in items}
-            jumps[(ref_sat, f)] = -ks.pop() if len(ks) == 1 else 0
-            continue
-        jumps[(ref_sat, f)] = 0
-        for j_sat, k in items:
-            jumps[(j_sat, f)] = k
+        sigmas = np.array([sigma for _, sigma in rows])
+        residuals = np.asarray(err).reshape(-1) * sigmas
+        center = np.median(residuals)
+        typical = np.median(sigmas)
+        for (sat, sigma), residual in zip(rows, residuals):
+            jumps[sat, freq] = integer_jump(residual - center, lam, np.hypot(sigma, typical))
 
     prev = tc._sat_states.postfit_jump
+    for sf in prev.keys() - jumps.keys():
+        del prev[sf]
     flagged, reset = set(), set()
     for sf, k in jumps.items():
         if k == 0:
