@@ -8,16 +8,12 @@ import numpy as np
 from gtsam.symbol_shorthand import B, N, V, X
 
 
-from ._extra_factors import (
-    DoubleDifferenceCarrierPhaseIfbFactor,
-    DoubleDifferenceCarrierPhaseIfbFactorArm,
-    DoubleDifferencePseudorangeIfbFactor,
-    DoubleDifferencePseudorangeIfbFactorArm,
-    IfbRowCp,
-    IfbRowPr,
-)
 from gtsam import (
     ClockElimination,
+    DoubleDifferenceCarrierPhaseFactor,
+    DoubleDifferenceCarrierPhaseFactorArm,
+    DoubleDifferencePseudorangeFactor,
+    DoubleDifferencePseudorangeFactorArm,
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
     gnss,
@@ -26,6 +22,7 @@ DifferencedCarrierPhase = gnss.DifferencedCarrierPhase
 DifferencedPseudorange = gnss.DifferencedPseudorange
 InterSatRangeRate = gnss.InterSatRangeRate
 LeverArm = gnss.LeverArm
+LinearBias = gnss.LinearBias
 RangeRate = gnss.RangeRate
 from .batch_preparation import (
     ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
@@ -195,32 +192,34 @@ def _append_dd_factors(graph, rows, glo_cp_rows, base, cfg, noise_fn,
             sig_pr = float(cfg.sig_pr * w) / np.sqrt(2.0)
             pr_rob = _extract_robust(noise_fn(cfg.sig_pr * w))
             if arm:
-                pf = DoubleDifferencePseudorangeIfbFactorArm(
-                    X(k), GLO_CODE_IFB(f), arm_obj,
-                    ClockElimination.DoubleDifference, pr_rob)
+                pf = DoubleDifferencePseudorangeFactorArm(
+                    X(k), arm_obj, ClockElimination.DoubleDifference, pr_rob)
             else:
-                pf = DoubleDifferencePseudorangeIfbFactor(
-                    X(k), GLO_CODE_IFB(f), ClockElimination.DoubleDifference, pr_rob)
-            pf.add(IfbRowPr(base, sbr, sr, r[GLO_PR_RR] - r[GLO_PR_BR], r[GLO_DCH], sig_pr))
-            pf.add(IfbRowPr(base, sbt, st, r[GLO_PR_RT] - r[GLO_PR_BT], 0.0, sig_pr))
+                pf = DoubleDifferencePseudorangeFactor(
+                    X(k), ClockElimination.DoubleDifference, pr_rob)
+            pf.add(DifferencedPseudorange(base, sbr, sr),
+                   float(r[GLO_PR_RR] - r[GLO_PR_BR]), sig_pr,
+                   LinearBias(GLO_CODE_IFB(f), float(r[GLO_DCH])))
+            pf.add(DifferencedPseudorange(base, sbt, st),
+                   float(r[GLO_PR_RT] - r[GLO_PR_BT]), sig_pr)
             graph.add(pf)
             if idx is not None:
                 idx["glo_cp"].append(graph.size())
             sig_cp = float(cfg.sig_cp * w) / np.sqrt(2.0)
             cp_rob = _extract_robust(noise_fn(cfg.sig_cp * w))
             if arm:
-                cf = DoubleDifferenceCarrierPhaseIfbFactorArm(
-                    X(k), GLO_IFB(f), arm_obj,
-                    ClockElimination.DoubleDifference, cp_rob)
+                cf = DoubleDifferenceCarrierPhaseFactorArm(
+                    X(k), arm_obj, ClockElimination.DoubleDifference, cp_rob)
             else:
-                cf = DoubleDifferenceCarrierPhaseIfbFactor(
-                    X(k), GLO_IFB(f), ClockElimination.DoubleDifference, cp_rob)
+                cf = DoubleDifferenceCarrierPhaseFactor(
+                    X(k), ClockElimination.DoubleDifference, cp_rob)
             cf.add(GLO_N(int(r[GLO_ARC_REF])),
-                   IfbRowCp(r[GLO_LAM_REF], base, sbr, sr,
-                            r[GLO_CP_RR] - r[GLO_CP_BR], r[GLO_DCH], sig_cp))
+                   DifferencedCarrierPhase(r[GLO_LAM_REF], base, sbr, sr),
+                   float(r[GLO_CP_RR] - r[GLO_CP_BR]), sig_cp,
+                   LinearBias(GLO_IFB(f), float(r[GLO_DCH])))
             cf.add(GLO_N(int(r[GLO_ARC_TGT])),
-                   IfbRowCp(r[GLO_LAM_TGT], base, sbt, st,
-                            r[GLO_CP_RT] - r[GLO_CP_BT], 0.0, sig_cp))
+                   DifferencedCarrierPhase(r[GLO_LAM_TGT], base, sbt, st),
+                   float(r[GLO_CP_RT] - r[GLO_CP_BT]), sig_cp)
             graph.add(cf)
 
 

@@ -6,12 +6,6 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
 
-from ._extra_factors import (
-    DoubleDifferenceCarrierPhaseIfbFactorArm,
-    DoubleDifferencePseudorangeIfbFactorArm,
-    IfbRowCp,
-    IfbRowPr,
-)
 from gtsam import (
     ClockElimination,
     DoubleDifferenceCarrierPhaseFactorArm,
@@ -23,6 +17,7 @@ DifferencedCarrierPhase = gnss.DifferencedCarrierPhase
 DifferencedPseudorange = gnss.DifferencedPseudorange
 InterSatRangeRate = gnss.InterSatRangeRate
 LeverArm = gnss.LeverArm
+LinearBias = gnss.LinearBias
 RangeRate = gnss.RangeRate
 from .utils import CAUCHY_K, get_wavelengths
 
@@ -284,24 +279,24 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                 sig_pr_ref = sd_obs_sigma(tc, True, snrs[0], snrs[1], dt_s)
                 sig_pr_tgt = sd_obs_sigma(tc, True, snrs[2], snrs[3], dt_s)
                 if f not in pr_batches:
+                    pf = DoubleDifferencePseudorangeFactorArm(
+                        key_pose, arm, ClockElimination.Projection, robust)
                     if is_glo:
                         key_cifb = _resolve_ifb_key(
                             ctx, f, ctx.glo_code_ifb_keys, "glo_code_ifb", "c", 2.0, 1e-3)
-                        pf = DoubleDifferencePseudorangeIfbFactorArm(
-                            key_pose, key_cifb, arm, ClockElimination.Projection, robust)
-                        pf.add(IfbRowPr(tc.base_pt, ref_base_pt, ref_pt,
-                                        pr_obs[0] - pr_obs[1],
-                                        float(glo_ch.get(int(ref_sat), 0)), sig_pr_ref))
+                        pf.add(DifferencedPseudorange(tc.base_pt, ref_base_pt, ref_pt),
+                               pr_obs[0] - pr_obs[1], sig_pr_ref,
+                               LinearBias(key_cifb, float(glo_ch.get(int(ref_sat), 0))))
                     else:
-                        pf = DoubleDifferencePseudorangeFactorArm(
-                            key_pose, arm, ClockElimination.Projection, robust)
                         pf.add(DifferencedPseudorange(tc.base_pt, ref_base_pt, ref_pt),
                                pr_obs[0] - pr_obs[1], sig_pr_ref)
                     pr_batches[f] = pf
                 if is_glo:
-                    pr_batches[f].add(IfbRowPr(
-                        tc.base_pt, j_base_pt, j_pt, pr_obs[2] - pr_obs[3],
-                        float(glo_ch.get(int(j_sat), 0)), sig_pr_tgt))
+                    key_cifb = ctx.glo_code_ifb_keys[int(f)]
+                    pr_batches[f].add(
+                        DifferencedPseudorange(tc.base_pt, j_base_pt, j_pt),
+                        pr_obs[2] - pr_obs[3], sig_pr_tgt,
+                        LinearBias(key_cifb, float(glo_ch.get(int(j_sat), 0))))
                 else:
                     pr_batches[f].add(
                         DifferencedPseudorange(tc.base_pt, j_base_pt, j_pt),
@@ -340,27 +335,27 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
                 sig_cp_ref = sd_obs_sigma(tc, False, snrs[0], snrs[1], dt_s)
                 sig_cp_tgt = sd_obs_sigma(tc, False, snrs[2], snrs[3], dt_s)
                 if f not in cp_batches:
+                    cf = DoubleDifferenceCarrierPhaseFactorArm(
+                        key_pose, arm, ClockElimination.Projection, robust)
                     if is_glo:
                         key_ifb = _resolve_ifb_key(
                             ctx, f, ctx.glo_ifb_keys, "glo_ifb", "g", 0.5, 1e-4)
-                        cf = DoubleDifferenceCarrierPhaseIfbFactorArm(
-                            key_pose, key_ifb, arm, ClockElimination.Projection, robust)
-                        cf.add(key_n_ref, IfbRowCp(
-                            lam_ref, tc.base_pt, ref_base_pt, ref_pt,
-                            cp_obs[0] - cp_obs[1],
-                            float(glo_ch.get(int(ref_sat), 0)), sig_cp_ref))
+                        cf.add(key_n_ref,
+                               DifferencedCarrierPhase(lam_ref, tc.base_pt, ref_base_pt, ref_pt),
+                               cp_obs[0] - cp_obs[1], sig_cp_ref,
+                               LinearBias(key_ifb, float(glo_ch.get(int(ref_sat), 0))))
                     else:
-                        cf = DoubleDifferenceCarrierPhaseFactorArm(
-                            key_pose, arm, ClockElimination.Projection, robust)
                         cf.add(key_n_ref,
                                DifferencedCarrierPhase(lam_ref, tc.base_pt, ref_base_pt, ref_pt),
                                cp_obs[0] - cp_obs[1], sig_cp_ref)
                     cp_batches[f] = [cf, 0]
                 cf, row_idx = cp_batches[f]
                 if is_glo:
-                    cf.add(key_n_j, IfbRowCp(
-                        lam_j, tc.base_pt, j_base_pt, j_pt, cp_obs[2] - cp_obs[3],
-                        float(glo_ch.get(int(j_sat), 0)), sig_cp_tgt))
+                    key_ifb = ctx.glo_ifb_keys[int(f)]
+                    cf.add(key_n_j,
+                           DifferencedCarrierPhase(lam_j, tc.base_pt, j_base_pt, j_pt),
+                           cp_obs[2] - cp_obs[3], sig_cp_tgt,
+                           LinearBias(key_ifb, float(glo_ch.get(int(j_sat), 0))))
                     lam_meta = 0.0
                 else:
                     cf.add(key_n_j,

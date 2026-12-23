@@ -5,22 +5,10 @@ from gtsam import ClockElimination, Point3, Pose3, Rot3, gnss, symbol
 DifferencedCarrierPhase = gnss.DifferencedCarrierPhase
 DifferencedPseudorange = gnss.DifferencedPseudorange
 LeverArm = gnss.LeverArm
+LinearBias = gnss.LinearBias
 C_LIGHT = 299792458.0
 import numpy as np
 import pytest
-
-from gnss_fgo._extra_factors import (
-    DoubleDifferenceCarrierPhaseIfbFactor,
-    DoubleDifferenceCarrierPhaseIfbFactorArm,
-    DoubleDifferencePseudorangeIfbFactor,
-    DoubleDifferencePseudorangeIfbFactorArm,
-    IfbRowCp,
-    IfbRowPr,
-    ReceiverDifferenceCarrierPhaseIfbFactor,
-    ReceiverDifferenceCarrierPhaseIfbFactorArm,
-    ReceiverDifferencePseudorangeIfbFactor,
-    ReceiverDifferencePseudorangeIfbFactorArm,
-)
 
 
 def _setup_scene():
@@ -81,11 +69,11 @@ def test_rd_ifb_jacobians(use_arm):
         values.insert(N[i], 3.0 * i - 2.0)
 
     if use_arm:
-        pf = ReceiverDifferencePseudorangeIfbFactorArm(X, C, B, arm)
-        cf = ReceiverDifferenceCarrierPhaseIfbFactorArm(X, C, B, arm)
+        pf = gtsam.ReceiverDifferencePseudorangeFactorArm(X, C, arm)
+        cf = gtsam.ReceiverDifferenceCarrierPhaseFactorArm(X, C, arm)
     else:
-        pf = ReceiverDifferencePseudorangeIfbFactor(X, C, B)
-        cf = ReceiverDifferenceCarrierPhaseIfbFactor(X, C, B)
+        pf = gtsam.ReceiverDifferencePseudorangeFactor(X, C)
+        cf = gtsam.ReceiverDifferenceCarrierPhaseFactor(X, C)
 
     for i in range(4):
         dch = float(i - 2)
@@ -93,8 +81,10 @@ def test_rd_ifb_jacobians(use_arm):
         dr = float(np.linalg.norm(sats[i] - ant) - np.linalg.norm(sats[i] - base))
         pr_m = dr + C_LIGHT * 1.0e-7 + 0.3 * dch
         cp_m = dr + lam * values.atDouble(N[i]) + C_LIGHT * 1.0e-7 + 0.3 * dch
-        pf.add(IfbRowPr(base, sats[i], sats[i], pr_m, dch, 1.2 + 0.2 * i))
-        cf.add(N[i], IfbRowCp(lam, base, sats[i], sats[i], cp_m, dch, 0.015 + 0.002 * i))
+        pf.add(DifferencedPseudorange(base, sats[i], sats[i]),
+               pr_m, 1.2 + 0.2 * i, LinearBias(B, dch))
+        cf.add(N[i], DifferencedCarrierPhase(lam, base, sats[i], sats[i]),
+               cp_m, 0.015 + 0.002 * i, LinearBias(B, dch))
 
     for factor in (pf, cf):
         lin = factor.linearize(values)
@@ -156,25 +146,25 @@ def test_dd_free_optimization_matches_dd(use_arm):
         g_dd.add(prior_n)
         g_rd.add(prior_n)
 
-    # GPS group (sat 0, 1): GTSAM PR #3034 ReceiverDifference* vs DoubleDifference*
+    # GPS + GLONASS FDMA: GTSAM native ReceiverDifference* vs DoubleDifference*
     if use_arm:
         dd_pr = gtsam.DoubleDifferencePseudorangeFactorArm(X, arm, ClockElimination.DoubleDifference)
         rd_pr = gtsam.ReceiverDifferencePseudorangeFactorArm(X, C, arm)
         dd_cp = gtsam.DoubleDifferenceCarrierPhaseFactorArm(X, arm, ClockElimination.DoubleDifference)
         rd_cp = gtsam.ReceiverDifferenceCarrierPhaseFactorArm(X, C, arm)
-        dd_gpr = DoubleDifferencePseudorangeIfbFactorArm(X, B_c, arm, ClockElimination.DoubleDifference)
-        rd_gpr = ReceiverDifferencePseudorangeIfbFactorArm(X, C, B_c, arm)
-        dd_gcp = DoubleDifferenceCarrierPhaseIfbFactorArm(X, B_g, arm, ClockElimination.DoubleDifference)
-        rd_gcp = ReceiverDifferenceCarrierPhaseIfbFactorArm(X, C, B_g, arm)
+        dd_gpr = gtsam.DoubleDifferencePseudorangeFactorArm(X, arm, ClockElimination.DoubleDifference)
+        rd_gpr = gtsam.ReceiverDifferencePseudorangeFactorArm(X, C, arm)
+        dd_gcp = gtsam.DoubleDifferenceCarrierPhaseFactorArm(X, arm, ClockElimination.DoubleDifference)
+        rd_gcp = gtsam.ReceiverDifferenceCarrierPhaseFactorArm(X, C, arm)
     else:
         dd_pr = gtsam.DoubleDifferencePseudorangeFactor(X, ClockElimination.DoubleDifference)
         rd_pr = gtsam.ReceiverDifferencePseudorangeFactor(X, C)
         dd_cp = gtsam.DoubleDifferenceCarrierPhaseFactor(X, ClockElimination.DoubleDifference)
         rd_cp = gtsam.ReceiverDifferenceCarrierPhaseFactor(X, C)
-        dd_gpr = DoubleDifferencePseudorangeIfbFactor(X, B_c, ClockElimination.DoubleDifference)
-        rd_gpr = ReceiverDifferencePseudorangeIfbFactor(X, C, B_c)
-        dd_gcp = DoubleDifferenceCarrierPhaseIfbFactor(X, B_g, ClockElimination.DoubleDifference)
-        rd_gcp = ReceiverDifferenceCarrierPhaseIfbFactor(X, C, B_g)
+        dd_gpr = gtsam.DoubleDifferencePseudorangeFactor(X, ClockElimination.DoubleDifference)
+        rd_gpr = gtsam.ReceiverDifferencePseudorangeFactor(X, C)
+        dd_gcp = gtsam.DoubleDifferenceCarrierPhaseFactor(X, ClockElimination.DoubleDifference)
+        rd_gcp = gtsam.ReceiverDifferenceCarrierPhaseFactor(X, C)
 
     for i in (0, 1, 2):
         mpr = DifferencedPseudorange(base, sats[i], sats[i])
@@ -188,15 +178,15 @@ def test_dd_free_optimization_matches_dd(use_arm):
         rd_cp.add(N[i], mcp, zcp, sig_cp)
 
     for i in (3, 4, 5):
+        mpr = DifferencedPseudorange(base, sats[i], sats[i])
+        mcp = DifferencedCarrierPhase(lams[i], base, sats[i], sats[i])
         dr = float(np.linalg.norm(sats[i] - true_ant) - np.linalg.norm(sats[i] - base))
         zpr = dr + C_LIGHT * true_clk + dchs[i] * true_cifb
         zcp = dr + lams[i] * true_amb[i] + C_LIGHT * true_clk + dchs[i] * true_ifb
-        rpr = IfbRowPr(base, sats[i], sats[i], zpr, dchs[i], sig_pr)
-        rcp = IfbRowCp(lams[i], base, sats[i], sats[i], zcp, dchs[i], sig_cp)
-        dd_gpr.add(rpr)
-        rd_gpr.add(rpr)
-        dd_gcp.add(N[i], rcp)
-        rd_gcp.add(N[i], rcp)
+        dd_gpr.add(mpr, zpr, sig_pr, LinearBias(B_c, dchs[i]))
+        rd_gpr.add(mpr, zpr, sig_pr, LinearBias(B_c, dchs[i]))
+        dd_gcp.add(N[i], mcp, zcp, sig_cp, LinearBias(B_g, dchs[i]))
+        rd_gcp.add(N[i], mcp, zcp, sig_cp, LinearBias(B_g, dchs[i]))
 
     for f in (dd_pr, dd_cp, dd_gpr, dd_gcp):
         g_dd.add(f)
