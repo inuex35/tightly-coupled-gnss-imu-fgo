@@ -257,53 +257,23 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
 
 # ── Single-differenced Doppler factors ────────────────────────────────
 
-class DopplerObservation(NamedTuple):
-    sat: int
-    position: np.ndarray
-    velocity: np.ndarray
-    hz: float
-    wavelength: float
-    snr: float
-
-
-def doppler_observation(obs, signals, rs, vs, i, sat, glo_ch, nf):
-    """Pick the first usable frequency per satellite for geometry-based Doppler."""
+def doppler_signal(obs, signals, i, sat, glo_ch, nf):
+    """Return Hz, wavelength and SNR for the first usable band on this satellite."""
     if i >= obs.D.shape[0]:
         return None
-    wavelengths = None
-    for f, hz in enumerate(obs.D[i, :nf]):
-        if hz == 0.0:
-            continue
-        if wavelengths is None:
-            wavelengths = get_wavelengths(signals, sat, glo_ch=glo_ch)
-        if f < len(wavelengths) and wavelengths[f] > 0:
+    wavelengths = get_wavelengths(signals, sat, glo_ch=glo_ch)
+    for f, (hz, wavelength) in enumerate(zip(obs.D[i, :nf], wavelengths)):
+        if hz != 0.0 and wavelength > 0:
             snr = float(obs.S[i, f]) if hasattr(obs, "S") else 0.0
-            return DopplerObservation(sat, rs[i, :3], vs[i, :3], float(hz),
-                                      float(wavelengths[f]), snr)
+            return float(hz), float(wavelength), snr
     return None
-
-
-def _doppler_rows(tc, obs, obs_sd, rs, vs, sat, iu):
-    if obs_sd is None:
-        return []
-    rows = []
-    for s, i in zip(sat, iu):
-        row = doppler_observation(obs, obs_sd, rs, vs, i, int(s), tc.nav.glo_ch, tc.nav.nf)
-        if row is not None:
-            rows.append(row)
-    return rows
-
-
-def sd_doppler_sat_sigma(sigma0: float, snr_dbhz: float) -> float:
-    """Per-satellite SNR-weighted SD Doppler σ [m/s]."""
-    return sigma0 * float(np.sqrt(_snr_var_scale(snr_dbhz)))
 
 
 def fill_sd_doppler(factor, rows, receiver, sigma0):
     """Convert each Doppler shift to range rate with its own wavelength."""
-    for row in rows:
-        rate = gnss.RangeRate(row.position, row.velocity, receiver, 0.0)
-        factor.add(rate, -row.hz * row.wavelength, sd_doppler_sat_sigma(sigma0, row.snr))
+    for position, velocity, hz, wavelength, snr in rows:
+        model = gnss.RangeRate(position, velocity, receiver, 0.0)
+        factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
 
 
 def _unbiased_gyro(tc, gyro_mean):
@@ -316,20 +286,20 @@ def _unbiased_gyro(tc, gyro_mean):
 def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
                            pred_ecef, gyro_mean, info):
     """Project out the common receiver drift for this epoch."""
-    sigma = float(tc.cfg.dop_sigma0)
-
-    rows = _doppler_rows(tc, obs, obs_sd, rs, vs, sat, iu)
+    if obs_sd is None:
+        return
+    rows = []
+    for s, i in zip(sat, iu):
+        signal = doppler_signal(obs, obs_sd, i, int(s), tc.nav.glo_ch, tc.nav.nf)
+        if signal is not None:
+            rows.append((rs[i, :3], vs[i, :3], *signal))
     if len(rows) < 2:
         return
 
-    omega = _unbiased_gyro(tc, gyro_mean)
-
-    key_idx = int(key_idx)
-    rr = np.asarray(pred_ecef, dtype=float)
-    arm = gnss.LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
+    arm = gnss.LeverArm(tc.lever_arm, _unbiased_gyro(tc, gyro_mean), tc.ecef_T_nav)
     sd_dop = SingleDifferenceDopplerFactorArm(
         tc.Pose(key_idx), tc.Vel(key_idx), arm, ClockElimination.Projection, _scalar_cauchy())
-    fill_sd_doppler(sd_dop, rows, rr, sigma)
+    fill_sd_doppler(sd_dop, rows, pred_ecef, tc.cfg.dop_sigma0)
     graph.add(sd_dop)
     info['doppler_sd_n'] = len(rows)
 

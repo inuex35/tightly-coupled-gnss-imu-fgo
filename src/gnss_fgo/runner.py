@@ -14,11 +14,12 @@ from .config import TcConfig
 from .slip import SatStateMap
 from .utils import (
     as_imu_arrays,
-    build_imu_preintegration,
     enu_frame,
     estimate_stationary_bias,
     euler_to_R_body2enu,
     huber_noise,
+    imu_cut,
+    integrate_imu_segment,
 )
 
 
@@ -88,22 +89,21 @@ def _solve_isam2(tc, graph, values, key_idx, info):
 # ── Epoch pipeline ────────────────────────────────────────────────────
 
 def _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info):
-    """Pure FIX/FLT decision directly from LAMBDA acceptance (nav.smode == 4)."""
-    if tc.nav.smode == 4:
-        info['lambda_correction'] = float(np.linalg.norm(fixed_pos[0:3] - float_antenna_ecef))
-        return fixed_pos[0:3], 'FIX', n_fixed
-    if fixed_pos is not None:
-        return fixed_pos[0:3], 'FLT', 0
-    return float_antenna_ecef, 'FLT', n_fixed
+    """A BIE estimate can update position without fixing any integers."""
+    tc.nav.smode = 4 if n_fixed else 5
+    position = float_antenna_ecef if fixed_pos is None else fixed_pos[:3]
+    if n_fixed:
+        info['lambda_correction'] = float(np.linalg.norm(position - float_antenna_ecef))
+    return position, 'FIX' if n_fixed else 'FLT', n_fixed
 
 
 def _init_pose_and_bias_epoch0(tc, obs):
     """Estimate stationary IMU bias & tilt from pre-GNSS samples and build pose0."""
     _, tow_obs = time2gpst(obs.t)
-    t_imu, acc, _ = tc._imu_arrays
-    tc.imu_idx = int(np.searchsorted(t_imu[tc.imu_idx:], tow_obs + 1e-6, side='right')) + tc.imu_idx
-    bias_acc, bias_gyro = estimate_stationary_bias(
-        tc._imu_arrays, n_max=min(3000, tc.imu_idx))
+    t_imu, acc, gyro = tc.imu_data
+    tc.imu_idx = int(imu_cut(t_imu, tow_obs))
+    n_bias = min(3000, tc.imu_idx)
+    bias_acc, bias_gyro = estimate_stationary_bias(acc[:n_bias], gyro[:n_bias])
     bias0 = gtsam.imuBias.ConstantBias(bias_acc, bias_gyro)
     tc.tc_bias = bias0
 
@@ -185,8 +185,10 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         key_idx = tc.smoother_node_idx
         info['tc_epoch'] = key_idx
         _, tow_obs = time2gpst(obs.t)
-        pim, n_imu, gyro_mean, tc.imu_idx = build_imu_preintegration(
-            tc.imu_params, tc.tc_bias, tc._imu_arrays, tc.imu_idx, target_tow=tow_obs)
+        start = tc.imu_idx
+        tc.imu_idx = max(start, int(imu_cut(tc.imu_data[0], tow_obs)))
+        pim, n_imu, gyro_mean = integrate_imu_segment(
+            tc.imu_params, tc.tc_bias, tc.imu_data, start, tc.imu_idx)
         info['n_imu'] = n_imu
         if n_imu == 0:
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
@@ -248,7 +250,6 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     flagged, reset = _tc_slip.detect_postfit_slips(
         tc, tc._last_estimate, cp_factors)
     info['n_postfit_slip'] = len(reset)
-    tc.nav.smode = 5
     float_antenna_ecef = tc._antenna_ecef(pose_tc)
     tc.nav.x[0:3] = float_antenna_ecef
     for sf in flagged:
@@ -282,8 +283,7 @@ class ImuGnssTc:
         self.nav = self.engine.nav
 
         self.base_ecef = np.array(base_ecef)
-        self.imu_data = imu_data
-        self._imu_arrays = as_imu_arrays(imu_data)
+        self.imu_data = as_imu_arrays(imu_data)
         self.lever_arm = np.array(lever_arm, dtype=float)
 
         self.R_enu2ecef, self.ecef_T_nav = enu_frame(self.base_ecef)

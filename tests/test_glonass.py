@@ -7,6 +7,7 @@ from cssrlib.gnss import geodist, prn2sat, rSigRnx, uGNSS, uTYP
 
 from factor_check import check_factor_jacobians
 from gnss_fgo import batch_preparation as bp, factors
+from gnss_fgo.batch_graph import _iter_sd_doppler_epochs
 from gnss_fgo.slip import SatStateMap
 
 BASE = np.array([-3961905.0, 3348994.0, 3698212.0])
@@ -60,11 +61,19 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert n_dd == 3
     assert set(active) == {(int(s), 0) for s in sats[1:]}
 
-    seq_dop = factors._doppler_rows(tc, obs, obs_sd, rs, vs, sats, iu)
+    tc.Pose, tc.Vel, tc.lever_arm = gtsam.symbol_shorthand.X, gtsam.symbol_shorthand.V, np.zeros(3)
+    graph = gtsam.NonlinearFactorGraph()
+    factors.add_sd_doppler_factors(tc, graph, 0, obs, obs_sd, rs, vs, sats, iu, np.zeros(3), None, {})
     batch_dop = []
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
-    assert len(seq_dop) == len(batch_dop) == 3
-    assert seq_dop[0][4] != seq_dop[1][4] and batch_dop[0][bp.D_LAM] != batch_dop[1][bp.D_LAM]
+    batch = gtsam.SingleDifferenceDopplerFactor(0, gtsam.ClockElimination.Projection)
+    _, rows = next(_iter_sd_doppler_epochs(np.asarray(batch_dop), 1))
+    factors.fill_sd_doppler(batch, rows, np.zeros(3), tc.cfg.dop_sigma0)
+    for fac in (graph.at(0), batch):
+        epoch = fac.epoch()
+        assert epoch.size() == n
+        np.testing.assert_allclose([epoch.measured(i) for i in range(n)],
+                                   -1200.0 * np.array([LAM_REF, LAM_TGT, LAM_REF]))
 
 
 def test_glonass_ddcp_factor_jacobians():
@@ -125,7 +134,8 @@ def test_batch_projection_matches_two_satellite_dd():
         [0, uGNSS.GLO, 0, 6, 3, LAM_TGT, 2, -4, 5, 17, *SAT_TGT_R, *SAT_TGT_B],
     ])
     graph = gtsam.NonlinearFactorGraph()
-    bg._append_projected_factors(graph, rows, BASE, cfg, None)
+    blocks = []
+    bg._append_projected_factors(graph, rows, BASE, cfg, None, cp_blocks=blocks)
     values = gtsam.Values()
     key = bg.X(0)
     values.insert(key, BASE + np.array([310., -220., 4.]))
@@ -144,6 +154,9 @@ def test_batch_projection_matches_two_satellite_dd():
         residuals.append([geometry + channel * 0.35 - pr,
                           geometry + channel * 0.025 + lam * (100. - arc) - cp])
     dd = np.subtract(*residuals)
+    phase = bg.phase_residuals(graph, values, blocks)
+    assert phase.shape == (2,)
+    np.testing.assert_allclose(abs(phase[0] - phase[1]), abs(dd[1]), rtol=1e-9)
     for i, sigma in enumerate((cfg.sig_pr, cfg.sig_cp)):
         variance = 2 * (2 * sigma) ** 2
         np.testing.assert_allclose(graph.at(i).error(values), 0.5 * dd[i] ** 2 / variance, rtol=1e-9)

@@ -8,12 +8,7 @@ from . import batch_ar as _ar
 from . import batch_graph as _graph
 from .batch_preparation import N_COLS, load, prepare, save
 from .config import BatchConfig
-from .utils import load_imu_csv as _load_imu_csv
-
-
-def load_imu_csv(path: str):
-    """PPC-Dataset imu.csv -> (tow, acc [m/s^2], gyro [rad/s]); raw axes (FLU)."""
-    return _load_imu_csv(path, as_arrays=True)
+from .utils import load_imu_arrays as load_imu_csv
 
 
 def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
@@ -45,7 +40,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     log(f"GNSS-only batch (float): {time.perf_counter() - t0:.1f}s {g_info}")
 
     # --- tightly coupled float: GNC-GM over shared inlier backbone.
-    graph, flt, ecef_T_nav, idx = _graph.solve_tc_gnc_gm(
+    graph, flt, ecef_T_nav, cp_blocks = _graph.solve_tc_gnc_gm(
         meas, imu, out["gnss_fix"], cfg, log=log)
     out["tc_float"] = _graph.antenna_ecef(flt, ecef_T_nav, n_ep, cfg.lever)
 
@@ -64,7 +59,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     fgraph = _graph.add_fix(graph, acc)
     fix, dt, info = solve(fgraph, flt)
     log(f"TC fix: {dt:.2f}s {info}")
-    _, cp_res, _ = _graph.residuals(fgraph, fix, idx)
+    cp_res = _graph.phase_residuals(fgraph, fix, cp_blocks)
     fix_ok, fix_rej, _ = _ar.validate_fix(rows, acc, cp_res, n_ep)
     out.update(tc_fix=_graph.antenna_ecef(fix, ecef_T_nav, n_ep, cfg.lever),
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),

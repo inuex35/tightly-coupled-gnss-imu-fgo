@@ -3,7 +3,7 @@
 import gtsam
 import numpy as np
 from gtsam import ClockElimination, SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm, gnss
-from gnss_fgo.factors import DopplerObservation, fill_sd_doppler
+from gnss_fgo.factors import fill_sd_doppler
 from factor_check import check_factor_jacobians
 
 LeverArm = gnss.LeverArm
@@ -24,10 +24,10 @@ ECEF_T_NAV = gtsam.Pose3(gtsam.Rot3.Ypr(0.4, -0.3, 0.7), RECEIVER_POS)
 
 
 ROWS = [
-    DopplerObservation(7, SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
-    DopplerObservation(2, SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
-    DopplerObservation(3, np.array([2e7, 1e7, 1.4e7]), np.array([1500., -900., 1100.]),
-                       -900., LAMBDA_L1, 42.),
+    (SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
+    (SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
+    (np.array([2e7, 1e7, 1.4e7]), np.array([1500., -900., 1100.]),
+     -900., LAMBDA_L1, 42.),
 ]
 
 
@@ -56,7 +56,7 @@ def test_projected_range_rates_use_each_wavelength_and_snr():
 
 def test_common_drift_cancels():
     values = _values([2., 3., 4.])
-    shifted = [row._replace(hz=row.hz + 50 / row.wavelength) for row in ROWS]
+    shifted = [(p, v, hz + 50 / lam, lam, snr) for p, v, hz, lam, snr in ROWS]
     np.testing.assert_allclose(_factor(rows=shifted).unwhitenedError(values),
                                _factor().unwhitenedError(values), atol=1e-10)
 
@@ -86,9 +86,8 @@ def test_projection_matches_correlated_differences_with_cauchy():
     np.testing.assert_allclose(projected.error(values), differenced.error(values))
 
 
-def test_batch_graph_residuals_with_batched_sd_doppler():
+def test_batch_doppler_projection_has_one_residual_per_satellite():
     from gtsam.symbol_shorthand import V, X
-    from gnss_fgo.batch_graph import residuals
 
     graph = gtsam.NonlinearFactorGraph()
     fac = SingleDifferenceDopplerFactorArm(
@@ -97,7 +96,6 @@ def test_batch_graph_residuals_with_batched_sd_doppler():
     fill_sd_doppler(fac, ROWS, RECEIVER_POS, SIGMA)
     graph.add(fac)
     vals = _values([5., -2., 0.5], X(0), V(0))
-    pr, cp, dop = residuals(graph, vals, {"pr": [], "cp": [], "dop": [0]})
-    assert pr.size == cp.size == 0
-    assert dop.shape == (len(ROWS),)
-    np.testing.assert_allclose(dop, fac.unwhitenedError(vals))
+    projected = graph.at(0).unwhitenedError(vals)
+    assert projected.shape == (len(ROWS),)
+    np.testing.assert_allclose(projected, fac.unwhitenedError(vals))

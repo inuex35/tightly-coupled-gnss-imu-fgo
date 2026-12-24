@@ -5,7 +5,7 @@ import time
 import gtsam
 import numpy as np
 from cssrlib.gnss import uGNSS
-from gtsam.symbol_shorthand import B, N, V, X
+from gtsam.symbol_shorthand import B, N, V, X, C as GLO_CODE_IFB, G as GLO_IFB, L as GLO_N
 from gtsam import (
     ClockElimination,
     SingleDifferenceDopplerFactor,
@@ -14,17 +14,14 @@ from gtsam import (
 )
 
 from .batch_preparation import (
-    ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SAT, D_SATPOS, D_SATVEL,
+    ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SATPOS, D_SATVEL,
     D_SNR, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
 )
 from .factors import (
-    DopplerObservation, add_code, add_correction, add_phase, correction_key,
+    add_code, add_correction, add_phase, correction_key,
     fill_sd_doppler, projected_factories,
 )
-from .utils import (
-    HUBER_K, enu_frame,
-    integrate_imu_segment,
-)
+from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
 # Fixed batch graph / GNC-GM algorithm constants (not user tunables)
 _SCALAR = gtsam.noiseModel.mEstimator.Base.ReweightScheme.Scalar
@@ -32,34 +29,18 @@ _SIG_AMB = 30.0          # [cyc] SD ambiguity gauge prior
 _SIG_FIX = 1e-3          # [cyc] integer DD constraint
 _HUBER_DOP = 1.0         # GNSS-only SD Doppler Huber threshold
 _GNC_C = 4.5             # Geman-McClure scale at mu = 1
-_GNC_MU_MAX = 64.0
-_GNC_MU_STEP = 4.0
+_GNC_MU = (64., 16., 4., 1.)
 _GNC_INNER_ITERS = 10
 
 
 def _iter_sd_doppler_epochs(dop, n_ep):
-    """Decode cached observations for epochs with at least one satellite pair."""
-    starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
+    """Stream the model inputs from the cache for epochs with at least two satellites."""
+    starts = np.searchsorted(dop[:, D_EPOCH], np.arange(n_ep + 1))
     for k, (start, stop) in enumerate(zip(starts, starts[1:])):
         if stop - start >= 2:
-            yield k, [DopplerObservation(int(r[D_SAT]), r[D_SATPOS], r[D_SATVEL],
-                                         float(r[D_HZ]), float(r[D_LAM]), float(r[D_SNR]))
-                      for r in dop[start:stop]]
-
-
-def GLO_N(a):
-    """Symbol for float-only GLONASS carrier-phase arc ambiguity."""
-    return gtsam.symbol("l", int(a))
-
-
-def GLO_IFB(f):
-    """Symbol for per-frequency GLONASS linear phase IFB [m/channel]."""
-    return gtsam.symbol("g", int(f))
-
-
-def GLO_CODE_IFB(f):
-    """Symbol for per-frequency GLONASS linear code IFB [m/channel]."""
-    return gtsam.symbol("c", int(f))
+            rows = dop[start:stop]
+            yield k, zip(rows[:, D_SATPOS], rows[:, D_SATVEL], rows[:, D_HZ],
+                         rows[:, D_LAM], rows[:, D_SNR])
 
 
 def add_ambiguities(graph, init, rows, sig_amb):
@@ -72,17 +53,18 @@ def add_ambiguities(graph, init, rows, sig_amb):
     for r in rows:
         glo = r[SYSTEM] == uGNSS.GLO
         if glo:
-            prior(GLO_CODE_IFB(r[FREQ]), 0., 2.)
-            add_correction(graph, init, GLO_CODE_IFB(r[FREQ]), r[CHANNEL])
+            freq = int(r[FREQ])
+            prior(GLO_CODE_IFB(freq), 0., 2.)
+            add_correction(graph, init, GLO_CODE_IFB(freq), r[CHANNEL])
         if r[ARC] >= 0:
             if glo:
-                prior(GLO_IFB(r[FREQ]), 0., 0.5)
-                add_correction(graph, init, GLO_IFB(r[FREQ]), r[CHANNEL])
+                prior(GLO_IFB(freq), 0., 0.5)
+                add_correction(graph, init, GLO_IFB(freq), r[CHANNEL])
             key = (GLO_N if glo else N)(int(r[ARC]))
             prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
 
 
-def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, idx=None):
+def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, cp_blocks=None):
     """Eliminate a shared clock independently for code and phase in each band."""
     for group in observation_groups(rows):
         k, system, freq = map(int, group[0, :3])
@@ -105,8 +87,8 @@ def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, idx=None
                     add_phase(factor, key, r[LAM], *points, r[PHASE], sigma, bias)
                 else:
                     add_code(factor, *points, r[CODE], sigma, bias)
-            if idx is not None:
-                idx["cp" if phase else "pr"].append((graph.size(), sigmas))
+            if phase and cp_blocks is not None:
+                cp_blocks.append((graph.size(), sigmas))
             graph.add(factor)
 
 
@@ -187,7 +169,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     rows, tow, rb = meas["rows"], meas["tow"], meas["rb"]
     R_enu2ecef, ecef_T_nav = enu_frame(rb)
     poses, vel, speed = initial_trajectory(ant_ecef, tow, R_enu2ecef, rb, cfg.lever)
-    t_imu, acc, gyr = imu
+    t_imu, _, gyr = imu
     still = t_imu < tow[np.argmax(speed > 0.3)] - 1.0
     bg0 = gyr[still].mean(axis=0) if still.sum() > 100 else np.zeros(3)
     bias0 = gtsam.imuBias.ConstantBias(np.zeros(3), bg0)
@@ -197,20 +179,20 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     nhc_noise = gtsam.noiseModel.Diagonal.Sigmas(
         np.array([cfg.tc.nhc_sigma_lat, cfg.tc.nhc_sigma_vert]))
 
-    cut = np.searchsorted(t_imu, tow + 1e-6, side="right")
+    cut = imu_cut(t_imu, tow)
     omega = np.zeros((n_ep, 3))
+    if cut[0]:
+        omega[0] = gyr[max(cut[0] - 20, 0):cut[0]].mean(axis=0) - bg0
     for k in range(n_ep):
         init.insert(X(k), poses[k])
         init.insert(V(k), vel[k])
         init.insert(B(k), bias0)
-        lo = cut[k - 1] if k > 0 else max(cut[0] - 20, 0)
-        if cut[k] > lo:
-            omega[k] = gyr[lo:cut[k]].mean(axis=0) - bg0
         if k == 0:
             continue
-        pim, _, _ = integrate_imu_segment(
-            params, bias0, t_imu, acc, gyr, cut[k - 1], cut[k],
-            t_prev=tow[k - 1], t_end=tow[k])
+        pim, n, gyro_mean = integrate_imu_segment(
+            params, bias0, imu, cut[k - 1], cut[k], t_prev=tow[k - 1], t_end=tow[k])
+        if n:
+            omega[k] = gyro_mean - bg0
         graph.add(gtsam.CombinedImuFactor(X(k - 1), V(k - 1), X(k), V(k), B(k - 1), B(k), pim))
 
     init.insert(MOUNT, np.zeros(2))
@@ -237,30 +219,16 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
     lever, base = gtsam.Point3(*cfg.lever), gtsam.Point3(*rb)
     graph = gtsam.NonlinearFactorGraph(base_graph)
 
-    idx = {"pr": [], "cp": [], "dop": []}
-    _append_projected_factors(graph, rows, base, cfg, robust, gnss.LeverArm(lever, ecef_T_nav), idx)
+    cp_blocks = []
+    _append_projected_factors(graph, rows, base, cfg, robust, gnss.LeverArm(lever, ecef_T_nav), cp_blocks)
 
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        idx["dop"].append(graph.size())
         fac = SingleDifferenceDopplerFactorArm(
             X(k), V(k), gnss.LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
             ClockElimination.Projection, robust)
         fill_sd_doppler(fac, observations, ant_ecef[k], cfg.tc.dop_sigma0)
         graph.add(fac)
-    return graph, idx
-
-
-def gnc_mu_schedule(mu_max, mu_step):
-    """Geometric decreasing GNC-GM mu schedule ending at 1.0."""
-    mu_max = max(float(mu_max), 1.0)
-    mu_step = max(float(mu_step), 1.1)
-    sched = []
-    mu = mu_max
-    while mu > 1.0 + 1e-9:
-        sched.append(mu)
-        mu /= mu_step
-    sched.append(1.0)
-    return sched
+    return graph, cp_blocks
 
 
 def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
@@ -268,23 +236,20 @@ def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
     t0 = time.perf_counter()
     base_graph, cur, ecef_T_nav, omega = build_tc_backbone(meas, imu, ant_ecef, cfg)
     n_ep = len(meas["tow"])
-    cur_ant = ant_ecef
-    sched = gnc_mu_schedule(_GNC_MU_MAX, _GNC_MU_STEP)
-    graph, idx = None, None
-    for step_i, mu in enumerate(sched):
+    for step_i, mu in enumerate(_GNC_MU):
         c_eff = _GNC_C * float(np.sqrt(mu))
         robust = gtsam.noiseModel.mEstimator.GemanMcClure.Create(c_eff, _SCALAR)
-        graph, idx = attach_tc_gnss(
-            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, robust)
+        graph, cp_blocks = attach_tc_gnss(
+            base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust)
         if step_i == 0:
             log(f"TC graph: {n_ep} keyframes, {graph.size()} factors, {cur.size()} variables "
                 f"({time.perf_counter() - t0:.1f}s)")
-        is_last = (step_i == len(sched) - 1)
-        iters = cfg.max_iters if is_last else _GNC_INNER_ITERS
+        iters = cfg.max_iters if mu == 1 else _GNC_INNER_ITERS
         cur, dt, info = solve(graph, cur, cfg.solver, iters)
         log(f"TC float (GNC-GM mu={mu:g}, c={c_eff:.2f}): {dt:.2f}s {info}")
-        cur_ant = antenna_ecef(cur, ecef_T_nav, n_ep, cfg.lever)
-    return graph, cur, ecef_T_nav, idx
+        if mu != 1:
+            ant_ecef = antenna_ecef(cur, ecef_T_nav, n_ep, cfg.lever)
+    return graph, cur, ecef_T_nav, cp_blocks
 
 
 def antenna_ecef(values, ecef_T_nav, n_ep, lever):
@@ -293,26 +258,13 @@ def antenna_ecef(values, ecef_T_nav, n_ep, lever):
                      for k in range(n_ep)])
 
 
-def residuals(graph, values, idx):
-    """Undo the projection whitening to return one residual per satellite in meters."""
-    def res(blocks):
-        parts = [graph.at(i).unwhitenedError(values) * sigma for i, sigma in blocks]
-        return np.concatenate(parts) if parts else np.empty(0)
-    dop_parts = []
-    for i in idx["dop"]:
-        f = graph.at(int(i))
-        if f is None:
-            continue
-        dop_parts.append(np.asarray(f.unwhitenedError(values), dtype=float))
-    dop_res = np.concatenate(dop_parts) if dop_parts else np.empty(0, dtype=float)
-    return res(idx["pr"]), res(idx["cp"]), dop_res
+def phase_residuals(graph, values, cp_blocks):
+    """Undo projection whitening to recover carrier residuals in meters."""
+    parts = [graph.at(i).unwhitenedError(values) * sigma for i, sigma in cp_blocks]
+    return np.concatenate(parts) if parts else np.empty(0)
 
 
 # ── Whole-run LM solver ───────────────────────────────────────────────
-
-def cuda_available():
-    return hasattr(gtsam, "cuda")
-
 
 def _lm_params(p, max_iters):
     p.setMaxIterations(max_iters)
@@ -324,7 +276,7 @@ def _lm_params(p, max_iters):
 def solve(graph, init, backend="auto", max_iters=200):
     """Optimize; returns (values, seconds, info string)."""
     if backend == "auto":
-        backend = "cuda" if cuda_available() else "cpu"
+        backend = "cuda" if hasattr(gtsam, "cuda") else "cpu"
     t = time.perf_counter()
     if backend == "cuda":
         cu = gtsam.cuda
