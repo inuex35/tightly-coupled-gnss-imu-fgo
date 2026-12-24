@@ -122,27 +122,19 @@ class ManifoldAmbiguityConditioner:
             base_values = est
             cur_delta = None
 
-        t_dims = [int(jm.at(k, k).shape[0]) for k in t_keys]
+        # JointMarginal preserves query order: target tangent blocks, then scalar arcs.
+        t_dims = [jm.at(k, k).shape[0] for k in t_keys]
         dim_x = sum(t_dims)
-        m = len(self._edge_keys)
-
-        sigma_xx = np.empty((dim_x, dim_x), dtype=float)
-        sigma_xn = np.empty((dim_x, m), dtype=float)
-        sigma_nn = np.empty((m, m), dtype=float)
-
-        row_off = 0
-        for ki, di in zip(t_keys, t_dims):
-            col_off = 0
-            for kj, dj in zip(t_keys, t_dims):
-                sigma_xx[row_off:row_off + di, col_off:col_off + dj] = jm.at(ki, kj)
-                col_off += dj
-            for j, ej in enumerate(self._edge_keys):
-                sigma_xn[row_off:row_off + di, j:j + 1] = jm.at(ki, ej)
-            row_off += di
-
-        for i, ei in enumerate(self._edge_keys):
-            for j, ej in enumerate(self._edge_keys):
-                sigma_nn[i, j] = float(jm.at(ei, ej)[0, 0])
+        cov = jm.fullMatrix()
+        if len(query_keys) != len(t_keys) + len(self._edge_keys):
+            # A scalar target can also be an ambiguity edge. Expand repeated blocks.
+            offsets = np.cumsum([0] + [jm.at(k, k).shape[0] for k in query_keys])
+            blocks = dict(zip(query_keys, np.split(np.arange(len(cov)), offsets[1:-1])))
+            order = np.concatenate([blocks[k] for k in t_keys + self._edge_keys])
+            cov = cov[np.ix_(order, order)]
+        sigma_xx = cov[:dim_x, :dim_x]
+        sigma_xn = cov[:dim_x, dim_x:]
+        sigma_nn = cov[dim_x:, dim_x:]
 
         c_mat = self._cycle_basis
         sigma_xu = sigma_xn @ c_mat.T

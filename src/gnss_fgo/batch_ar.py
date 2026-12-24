@@ -89,27 +89,6 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
     return out
 
 
-def chain_columns(col, dims, n_ep, arc_first, arc_last, glo_span=None):
-    """ent / eli per column for keys x/v/b(k), n(a), l(a), and global symbols."""
-    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
-    ent = np.zeros(n, dtype=np.int64)
-    eli = np.zeros(n, dtype=np.int64)
-    glo_span = glo_span or {}
-    for key, c0 in col.items():
-        sym = gtsam.Symbol(key)
-        ch, idx = chr(sym.chr()), sym.index()
-        d = dims[ch]
-        if ch == "n":
-            ent[c0], eli[c0] = arc_first.get(idx, 0), arc_last.get(idx, 0)
-        elif ch == "l":
-            ent[c0], eli[c0] = glo_span.get(c0, (0, n_ep - 1))
-        elif ch in "xvb":
-            ent[c0:c0 + d], eli[c0:c0 + d] = max(idx - 1, 0), idx
-        else:
-            ent[c0:c0 + d], eli[c0:c0 + d] = 0, n_ep - 1
-    return ent, eli
-
-
 # ── ArcUnion & per-epoch LAMBDA ───────────────────────────────────────
 
 class ArcUnion:
@@ -161,46 +140,40 @@ def group_epochs(rows):
     return out
 
 
-def _glo_arc_spans(H, col, dims):
-    """Derive exact (first_epoch, last_epoch) for each GLONASS 'l' column from H."""
-    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
-    col_ep = np.full(n, -1, dtype=np.int64)
-    glo_cols = set()
-    for key, c0 in col.items():
-        sym = gtsam.Symbol(key)
-        ch, idx = chr(sym.chr()), sym.index()
-        if ch == "x":
-            col_ep[c0:c0 + dims["x"]] = idx
-        elif ch == "l":
-            glo_cols.add(c0)
-    if not glo_cols:
-        return {}
-    first = np.full(n, np.iinfo(np.int64).max, dtype=np.int64)
-    last = np.full(n, -1, dtype=np.int64)
-    ep_r = col_ep[H.row]
-    ep_c = col_ep[H.col]
-    # H is symmetric: collect X(k) epoch for every (l, X(k)) nonzero
-    m1 = ep_c >= 0
-    if np.any(m1):
-        np.minimum.at(first, H.row[m1], ep_c[m1])
-        np.maximum.at(last, H.row[m1], ep_c[m1])
-    m2 = ep_r >= 0
-    if np.any(m2):
-        np.minimum.at(first, H.col[m2], ep_r[m2])
-        np.maximum.at(last, H.col[m2], ep_r[m2])
-    return {c: (int(first[c]), int(last[c])) if last[c] >= 0 else (0, 0)
-            for c in glo_cols}
-
-
 def _tc_chain_setup(graph, values, groups, n_ep, dims):
+    """Find the first and last epoch of each column in the TC time chain."""
     H, col = information_matrix(graph, values, dims)
-    first, last = {}, {}
+    n = H.shape[0]
+    ent = np.zeros(n, dtype=np.int64)
+    eli = np.full(n, n_ep - 1, dtype=np.int64)  # global parameters
+    pose_epoch = np.full(n, -1, dtype=np.int64)
+    glo = np.zeros(n, dtype=bool)
+    for key, start in col.items():
+        sym = gtsam.Symbol(key)
+        kind, k = chr(sym.chr()), sym.index()
+        if kind in "xvb":
+            block = slice(start, start + dims[kind])
+            ent[block], eli[block] = max(k - 1, 0), k
+            if kind == "x":
+                pose_epoch[block] = k
+        elif kind == "l":
+            glo[start] = True
+        elif kind == "n":
+            ent[start], eli[start] = n_ep, 0
+
     for k, (_, arcs) in groups.items():
-        for a in arcs:
-            first.setdefault(int(a), k)
-            last[int(a)] = k
-    glo_span = _glo_arc_spans(H, col, dims)
-    ent, eli = chain_columns(col, dims, n_ep, first, last, glo_span=glo_span)
+        for arc in arcs:
+            i = col[N(int(arc))]
+            ent[i], eli[i] = min(ent[i], k), max(eli[i], k)
+
+    if glo.any():
+        # H = A.T @ A is symmetric. Only inspect GLONASS rows against pose columns.
+        mask = glo[H.row] & (pose_epoch[H.col] >= 0)
+        rows, epochs = H.row[mask], pose_epoch[H.col[mask]]
+        ent[glo], eli[glo] = n_ep, 0
+        np.minimum.at(ent, rows, epochs)
+        np.maximum.at(eli, rows, epochs)
+    ent[ent == n_ep] = 0
     return H, col, ent, eli
 
 
