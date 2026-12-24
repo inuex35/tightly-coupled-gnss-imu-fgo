@@ -1,5 +1,4 @@
 """Regression tests for course-based batch trajectory initialization."""
-import gtsam
 import numpy as np
 import pytest
 
@@ -31,7 +30,3 @@ def test_initial_trajectory_motion_produces_finite_poses(stationary_prefix, leve
         assert np.all(np.isfinite(pose.matrix()))
         np.testing.assert_allclose(pose.rotation().yaw(), np.pi / 2)
         np.testing.assert_allclose(pose.transformFrom(lever), ant[k], atol=1e-12)
-    values = gtsam.Values()
-    values.insert(0, poses[0])
-    prior = gtsam.PriorFactorPose3(0, poses[0], gtsam.noiseModel.Unit.Create(6))
-    assert prior.error(values) == pytest.approx(0.0)

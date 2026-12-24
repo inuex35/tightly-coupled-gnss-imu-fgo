@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import gtsam
 import numpy as np
+import pytest
 
 from gnss_fgo import ar
 from gnss_fgo.ar import ffrt_ratio_threshold
@@ -44,24 +45,17 @@ def _build_tc_isam(n_clean=6, n_noisy=3, seed=3, armode=2):
     return tc, keys, key_map, key_pose, el
 
 
-def test_partial_fix_accepts_the_clean_core_and_does_not_hold(monkeypatch):
-    tc, keys, key_map, key_pose, el = _build_tc_isam(n_clean=6, n_noisy=3, seed=3)
+@pytest.mark.parametrize("clean,noisy", [(6, 3), (8, 0)])
+def test_only_full_fix_holds_constraints(monkeypatch, clean, noisy):
+    tc, keys, key_map, key_pose, el = _build_tc_isam(clean, noisy)
     monkeypatch.setattr(ar, "_MIN_FIX", 4)
-    n_fixed, fixed_pos = ar._resolve(
-        tc, [s for s, _ in keys], el, key_map, key_pose)
-    assert 4 <= n_fixed < len(keys) - 1
-    assert fixed_pos is not None
-    assert not tc._pending_hold_factors
-
-
-def test_full_fix_holds_dd_constraints(monkeypatch):
-    tc, keys, key_map, key_pose, el = _build_tc_isam(n_clean=8, n_noisy=0, seed=3)
-    monkeypatch.setattr(ar, "_MIN_FIX", 4)
-    n_fixed, fixed_pos = ar._resolve(
-        tc, [s for s, _ in keys], el, key_map, key_pose)
-    assert n_fixed == len(keys) - 1
-    assert fixed_pos is not None
-    assert len(tc._pending_hold_factors) == n_fixed
+    n_fixed, position = ar._resolve(tc, [s for s, _ in keys], el, key_map, key_pose)
+    assert position is not None
+    if noisy:
+        assert 4 <= n_fixed < len(keys) - 1
+        assert not tc._pending_hold_factors
+    else:
+        assert n_fixed == len(keys) - 1 == len(tc._pending_hold_factors)
 
 
 def test_batch_matches_sequential_full_partial_and_rejected_candidates():

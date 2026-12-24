@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from cssrlib.gnss import rSigRnx, uGNSS
 
-from gnss_fgo.factors import sd_observations
+from gnss_fgo.factors import sd_observations, sd_obs_sigma
 from gnss_fgo.slip import SatStateMap, detect_slips_and_reset_ambiguities, slipped_frequencies
 from gnss_fgo.utils import auto_detect_signals_with_doppler
 
@@ -56,3 +57,13 @@ def test_outage_advances_key_generation_even_before_phase_is_available():
     assert history.get(1, 1).amb_gen == 0
     detect_slips_and_reset_ambiguities(tc, obs, obs, [], [])
     assert history.get(1, 1).amb_gen == 1
+
+
+def test_varerr_zenith_values():
+    tc = SimpleNamespace(cfg=SimpleNamespace(err_eratio_pr=100., err_a=0.001))
+    code = sd_obs_sigma(tc, True, 45., 45., 0.2)
+    phase = sd_obs_sigma(tc, False, 45., 45., 0.2)
+    low = sd_obs_sigma(tc, True, 35., 45., 0.2)
+    assert np.hypot(code, code) == pytest.approx(0.2828, abs=2e-3)
+    assert np.hypot(phase, phase) == pytest.approx(0.002860, abs=2e-5)
+    assert np.hypot(code, low) / np.hypot(code, code) == pytest.approx(np.sqrt(13 / 4), rel=1e-3)

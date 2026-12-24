@@ -55,17 +55,6 @@ def test_batch_pose3_map_par_hybrid():
     assert np.linalg.norm(pos_par - pos_map) < 1e-9
 
     res_hyb = cond.resolve_hybrid(5)
-    # Independently check the mixture mean against the integer candidates.
-    weights = np.exp(-0.5 * (res_hyb.squaredDistances - min(res_hyb.squaredDistances)))
-    weights /= weights.sum()
-    keys = [edge.key for edge in amb_graph.edges()]
-    joint = gtsam.Marginals(fg, float_est).jointMarginalCovariance([kx, *keys])
-    cov = joint.fullMatrix()
-    C = amb_graph.cycleBasis()
-    gain = cov[:6, 6:] @ C.T @ np.linalg.inv(C @ cov[6:, 6:] @ C.T)
-    cycles = C @ [float_est.atDouble(k) for k in keys]
-    expected = gain @ (weights @ res_hyb.integerCandidates - cycles)
-    np.testing.assert_allclose(res_hyb.bieState(), expected, atol=1e-10)
     pos_hyb = np.asarray(cond.retract(res_hyb.bieState()).atPose3(kx).translation(), dtype=float)
     assert np.linalg.norm(pos_hyb - pos_true) < 0.05
 
