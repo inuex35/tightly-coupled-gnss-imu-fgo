@@ -1,6 +1,7 @@
 """Batch RINEX front end and NPZ serialization."""
 
 import time
+from itertools import islice
 
 import cssrlib.gnss as gn
 import cssrlib.rinex as rn
@@ -9,7 +10,7 @@ from cssrlib.ephemeris import satposs
 from cssrlib.gnss import sat2prn, uGNSS
 from cssrlib.rtk import rtkpos
 
-from .config import _TC_DEFAULTS
+from .config import TcConfig
 from .factors import sd_observations, _is_bds_geo, sd_snr_weight, doppler_signal
 from .slip import SatStateMap, slipped_frequencies
 from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
@@ -46,7 +47,7 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
 
 
 def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
-            elmin_deg=15.0, gf_jump=_TC_DEFAULTS.thres_slip,
+            elmin_deg=TcConfig.elmin_deg, gf_jump=TcConfig.thres_slip,
             sigs_rover=None, sigs_base=None, log=print):
     """Decode the RINEX files and build the batch measurement arrays."""
     dec, decb, nav = open_rinex(rover_obs, base_obs, nav_file, sigs_rover, sigs_base)
@@ -64,10 +65,8 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     arcs = {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
-    for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)):
-        if max_epochs and ne >= max_epochs:
-            break
-        k = len(tow)
+    epochs = rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)
+    for k, (obs, obsb, _) in enumerate(islice(epochs, max_epochs or None)):
         tow.append(gn.time2gpst(obs.t)[1])
         dd = None
         if obsb is not None:

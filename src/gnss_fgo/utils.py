@@ -117,8 +117,7 @@ def make_imu_params(
 ) -> gtsam.PreintegrationCombinedParams:
     """Build PreintegrationCombinedParams for GTSAM CombinedImuFactor."""
     p = gtsam.PreintegrationCombinedParams.MakeSharedU(gravity)
-    p.setBodyPSensor(gtsam.Pose3(gtsam.Rot3(np.eye(3)),
-                                 gtsam.Point3(0.0, 0.0, 0.0)))
+    p.setBodyPSensor(gtsam.Pose3())
     p.setAccelerometerCovariance(np.diag(np.broadcast_to(np.asarray(accel_noise, float), 3) ** 2))
     p.setGyroscopeCovariance(np.diag(np.broadcast_to(np.asarray(gyro_noise, float), 3) ** 2))
     p.setIntegrationCovariance(integ_cov * np.eye(3))

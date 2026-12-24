@@ -16,9 +16,9 @@ from gtsam import (
 
 from .utils import CAUCHY_K, get_wavelengths
 
-# ── Ambiguity seeding ─────────────────────────────────────────────────
-
-_SIGMA_AMB0_GAUGE = 30.0  # loose gauge prior [cyc] so initial code multipath cannot pull N
+AMB_GAUGE_SIGMA = 30.0  # loose SD ambiguity prior [cycles]
+IFB_PRIOR_SIGMA = {"c": 2.0, "g": 0.5}  # GLONASS code and phase [m/channel]
+_IFB_WALK_SIGMA = {"c": 1e-3, "g": 1e-4}
 
 
 # ── DD pseudorange / carrier-phase factors ────────────────────────────
@@ -86,6 +86,11 @@ class _DdGraphCtx:
     cp_factors: list = field(default_factory=list)
     ifb_keys: dict = field(default_factory=dict)
 
+    def _link(self, prev, key, sigma):
+        """Propagate an ambiguity or IFB with a zero-mean random walk."""
+        self.values.insert(key, self.existing_estimate.atDouble(prev))
+        self.graph.add(gtsam.BetweenFactorDouble(prev, key, 0., self.tc._noise1(sigma)))
+
     def ambiguity_key(self, sat, freq, wavelength, phase_sd, code_sd):
         """Advance a live arc or seed a new one with the clock-free phase/code difference."""
         slot = (sat, freq)
@@ -97,13 +102,11 @@ class _DdGraphCtx:
             state.amb_gen += 1
         key = self.tc.N(sat, freq, state.amb_gen)
         if prev is not None and est is not None and est.exists(prev):
-            self.values.insert(key, est.atDouble(prev))
-            noise = self.tc._noise1(self.tc.cfg.amb_rw_sigma)
-            self.graph.add(gtsam.BetweenFactorDouble(prev, key, 0., noise))
+            self._link(prev, key, self.tc.cfg.amb_rw_sigma)
         elif not self.values.exists(key) and (est is None or not est.exists(key)):
             seed = (phase_sd - code_sd) / wavelength
             self.values.insert(key, seed)
-            self.graph.addPriorDouble(key, seed, self.tc._noise1(_SIGMA_AMB0_GAUGE))
+            self.graph.addPriorDouble(key, seed, self.tc._noise1(AMB_GAUGE_SIGMA))
             self.seeded_sat_freqs.add(slot)
         self.new_amb[slot] = key
         return key
@@ -113,18 +116,16 @@ class _DdGraphCtx:
         slot = (symbol, int(freq))
         if slot in self.ifb_keys:
             return self.ifb_keys[slot]
-        prior, walk = {"c": (2.0, 1e-3), "g": (0.5, 1e-4)}[symbol]
         states = self.tc._sat_states.ifb
         prev, generation = states.get(slot, (None, -1))
         generation += 1
         key = gtsam.symbol(symbol, (int(freq) << 20) | generation)
         est = self.existing_estimate
         if prev is not None and est is not None and est.exists(prev):
-            self.values.insert(key, est.atDouble(prev))
-            self.graph.add(gtsam.BetweenFactorDouble(prev, key, 0.0, self.tc._noise1(walk)))
+            self._link(prev, key, _IFB_WALK_SIGMA[symbol])
         else:
             self.values.insert(key, 0.0)
-            self.graph.addPriorDouble(key, 0.0, self.tc._noise1(prior))
+            self.graph.addPriorDouble(key, 0.0, self.tc._noise1(IFB_PRIOR_SIGMA[symbol]))
         states[slot] = key, generation
         self.ifb_keys[slot] = key
         return key

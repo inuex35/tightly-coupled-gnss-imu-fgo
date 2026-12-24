@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Optional
+from itertools import combinations
 
 import numpy as np
 from cssrlib.gnss import time2gpst
@@ -19,7 +19,7 @@ class SatState:
     """Bookkeeping for a single (sat, freq) continuous carrier-phase arc."""
 
     outage_count: int = 0            # epochs since last seen
-    amb_key: Optional[int] = None    # persistent GTSAM symbol for this arc's N
+    amb_key: int | None = None       # persistent GTSAM symbol for this arc's N
     amb_gen: int = 0                 # monotonic arc generation (++ on slip / reset)
 
 
@@ -28,11 +28,21 @@ class SatStateMap:
     """Per-signal arc states, slip history and GLONASS bias keys."""
 
     track: dict = field(default_factory=lambda: defaultdict(SatState))  # {(sat,f): SatState}
-    prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): gf [m]}
+    prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): (epoch, gf [m])}
     prev_dop_phi: dict = field(default_factory=dict)     # {(sat,f): (L, D, tow)}
     postfit_jump: dict = field(default_factory=dict)     # {(sat,f): integer jump [cyc]}
     maxout: int = 5
     ifb: dict = field(default_factory=dict)  # (symbol, frequency) -> (key, generation)
+
+    def reset_arcs(self, keys):
+        """Advance arc generations and count previously active ambiguities."""
+        count = 0
+        for key in keys:
+            state = self.get(*key)
+            count += state.amb_key is not None
+            state.amb_key = None
+            state.amb_gen += 1
+        return count
 
     def get(self, sat: int, freq: int) -> SatState:
         return self.track[int(sat), int(freq)]
@@ -40,27 +50,19 @@ class SatStateMap:
 
 def detect_gf_slip(obs, row, s, lams, nf, prev_gf, thres, epoch_idx=None) -> bool:
     """Multi-frequency geometry-free (La - Lb) jump detector."""
-    n_f = min(nf, len(lams), obs.L.shape[1])
+    phases = [(f, float(cycles) * lam)
+              for f, (cycles, lam) in enumerate(zip(obs.L[row, :nf], lams))
+              if cycles != 0 and lam > 0]
     slipped = False
-    for fa in range(n_f):
-        La = float(obs.L[row, fa])
-        if La == 0.0 or lams[fa] <= 0.0:
-            continue
-        for fb in range(fa + 1, n_f):
-            Lb = float(obs.L[row, fb])
-            if Lb == 0.0 or lams[fb] <= 0.0:
-                continue
-            gf = La * lams[fa] - Lb * lams[fb]
-            key = (int(s), fa, fb)
-            prev = prev_gf.get(key)
-            if epoch_idx is None:
-                if prev is not None and prev != 0.0 and abs(gf - prev) > thres:
-                    slipped = True
-                prev_gf[key] = gf
-            else:
-                if prev is not None and prev[0] == epoch_idx - 1 and abs(gf - prev[1]) > thres:
-                    slipped = True
-                prev_gf[key] = (epoch_idx, gf)
+    for (fa, a), (fb, b) in combinations(phases, 2):
+        key = (int(s), fa, fb)
+        gf = a - b
+        last, prev = prev_gf.get(key, (None, 0.))
+        # Batch requires adjacent epochs. Sequential ignores a previous GF value of zero.
+        valid = prev != 0 if epoch_idx is None else last == epoch_idx - 1
+        if valid and abs(gf - prev) > thres:
+            slipped = True
+        prev_gf[key] = (epoch_idx, gf)
     return slipped
 
 
@@ -99,9 +101,7 @@ def slipped_frequencies(obs, row, sat, wavelengths, nf, tow, history, threshold,
 def integer_jump(res_m, lam, sigma_m, z=_POSTFIT_Z):
     """Nonzero integer k if DDCP residual equals k*lam within z*sigma, else 0."""
     k = int(round(res_m / lam))
-    if k != 0 and abs(res_m - k * lam) <= z * sigma_m:
-        return k
-    return 0
+    return k if abs(res_m - k * lam) <= z * sigma_m else 0
 
 
 def detect_postfit_slips(tc, est, cp_factors):
@@ -125,24 +125,11 @@ def detect_postfit_slips(tc, est, cp_factors):
         for (sat, sigma), residual in zip(rows, residuals):
             jumps[sat, freq] = integer_jump(residual - center, lam, np.hypot(sigma, typical))
 
-    prev = tc._sat_states.postfit_jump
-    for sf in prev.keys() - jumps.keys():
-        del prev[sf]
-    flagged, reset = set(), set()
-    for sf, k in jumps.items():
-        if k == 0:
-            prev.pop(sf, None)
-            continue
-        flagged.add(sf)
-        if prev.get(sf) == k:
-            reset.add(sf)
-            prev.pop(sf, None)
-        else:
-            prev[sf] = k
-    for sf in reset:
-        st = tc._sat_states.get(*sf)
-        st.amb_key = None
-        st.amb_gen += 1
+    history = tc._sat_states
+    flagged = {sf for sf, k in jumps.items() if k}
+    reset = {sf for sf in flagged if history.postfit_jump.get(sf) == jumps[sf]}
+    history.postfit_jump = {sf: jumps[sf] for sf in flagged - reset}
+    history.reset_arcs(reset)
     return flagged, reset
 
 
@@ -168,11 +155,4 @@ def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
         if st.outage_count > history.maxout:
             reset_keys.add(key)
 
-    n_reset = 0
-    for key in reset_keys:
-        sat_st = history.get(*key)
-        if sat_st.amb_key is not None:
-            sat_st.amb_key = None
-            n_reset += 1
-        sat_st.amb_gen += 1
-    return n_reset
+    return history.reset_arcs(reset_keys)

@@ -45,46 +45,43 @@ def _diag_std(cov):
     return np.sqrt(np.maximum(np.diag(cov), 0.0))
 
 
-def _record_marginal_stds(tc, new_est, key_idx, info):
+def _record_marginal_stds(tc, pose, key_idx, info):
     """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
-    pitch_yaw = np.asarray(new_est.atPoint2(tc.Mount(key_idx)), dtype=float)
-    info['mount_rpy_deg'] = np.rad2deg(
-        np.array([0.0, pitch_yaw[0], pitch_yaw[1]]))
+    pitch, yaw = tc._last_estimate.atPoint2(tc.Mount(key_idx))
+    info['mount_rpy_deg'] = np.rad2deg([0.0, pitch, yaw])
+    marginal = tc.isam2.marginalCovariance
     try:
-        pcov_mat = tc.isam2.marginalCovariance(tc.Pose(key_idx))
-        R_b2w = new_est.atPose3(tc.Pose(key_idx)).rotation().matrix()
+        pcov_mat = marginal(tc.Pose(key_idx))
+        R_b2w = pose.rotation().matrix()
         info['pose_rot_std_deg'] = np.rad2deg(_diag_std(R_b2w @ pcov_mat[:3, :3] @ R_b2w.T))
         info['pose_pos_std'] = _diag_std(pcov_mat[3:, 3:])
-        info['vel_std'] = _diag_std(tc.isam2.marginalCovariance(tc.Vel(key_idx)))
-        bstd = _diag_std(tc.isam2.marginalCovariance(tc.Bias(key_idx)))
+        info['vel_std'] = _diag_std(marginal(tc.Vel(key_idx)))
+        bstd = _diag_std(marginal(tc.Bias(key_idx)))
         info['bias_acc_std'] = bstd[:3]
         info['bias_gyro_std'] = bstd[3:]
-        info['mount_std_deg'] = np.rad2deg(_diag_std(tc.isam2.marginalCovariance(tc.Mount(key_idx))))
+        info['mount_std_deg'] = np.rad2deg(_diag_std(marginal(tc.Mount(key_idx))))
     except RuntimeError as ex:
         info['cov_error'] = str(ex)
         _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
 
 
 def _solve_isam2(tc, graph, values, key_idx, info):
-    """Update FixedLagSmoother and return (pose, early_result)."""
+    """Return the updated pose or record the smoother error."""
     try:
         update_smoother(tc, graph, values, key_idx)
         new_est = tc.isam2.calculateEstimate()
     except (RuntimeError, IndexError, ValueError) as ex:
         info['error'] = str(ex)
-        return None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
+        return None
 
     pose_tc = new_est.atPose3(tc.Pose(key_idx))
     tc._last_estimate = new_est
     tc.tc_bias = new_est.atConstantBias(tc.Bias(key_idx))
-    enu_tc = np.array(pose_tc.translation())
-
-    # Record state estimates and marginal STDs for diagnostics / SAVE_NPZ.
     info['pose_rpy_deg'] = np.rad2deg(pose_tc.rotation().rpy())
-    info['pose_enu'] = enu_tc
+    info['pose_enu'] = np.array(pose_tc.translation())
     info['vel_enu'] = np.asarray(new_est.atVector(tc.Vel(key_idx)), dtype=float)
-    _record_marginal_stds(tc, new_est, key_idx, info)
-    return pose_tc, None
+    _record_marginal_stds(tc, pose_tc, key_idx, info)
+    return pose_tc
 
 
 # ── Epoch pipeline ────────────────────────────────────────────────────
@@ -105,36 +102,30 @@ def _init_pose_and_bias_epoch0(tc, obs):
     tc.imu_idx = int(imu_cut(t_imu, tow_obs))
     n_bias = min(3000, tc.imu_idx)
     bias_acc, bias_gyro = estimate_stationary_bias(acc[:n_bias], gyro[:n_bias])
-    bias0 = gtsam.imuBias.ConstantBias(bias_acc, bias_gyro)
-    tc.tc_bias = bias0
-
     n_static = max(1, min(500, tc.imu_idx))
-    acc_avg = np.mean(acc[:n_static], axis=0)
-    acc_tilt = np.asarray(acc_avg - bias_acc, dtype=float)
-    pitch_rad = float(np.arctan2(
-        acc_tilt[0], np.sqrt(acc_tilt[1] ** 2 + acc_tilt[2] ** 2)))
-    roll_rad = float(np.arctan2(acc_tilt[1], acc_tilt[2]))
+    ax, ay, az = acc[:n_static].mean(axis=0) - bias_acc
+    pitch_rad = float(np.arctan2(ax, np.sqrt(ay ** 2 + az ** 2)))
+    roll_rad = float(np.arctan2(ay, az))
     rot0 = gtsam.Rot3(euler_to_R_body2enu(roll_rad, pitch_rad, 0.0))
 
     enu0 = tc.R_enu2ecef.T @ (tc.nav.x[:3] - tc.base_ecef)
     body_enu0 = enu0 - rot0.matrix() @ tc.lever_arm
     pose0 = gtsam.Pose3(rot0, gtsam.Point3(*body_enu0))
-    return pose0, bias0
+    return pose0, gtsam.imuBias.ConstantBias(bias_acc, bias_gyro)
 
 
 def _pose0_world_prior_noise(pose0, rot_sigma, yaw_sigma=np.pi, pos_sigma=1e4):
     """Build Pose(0) noise model with tilt/yaw sigmas defined in the world ENU frame."""
     R0 = pose0.rotation().matrix()
     cov_rot_body = R0.T @ np.diag([rot_sigma ** 2, rot_sigma ** 2, yaw_sigma ** 2]) @ R0
-    cov_rot_body = 0.5 * (cov_rot_body + cov_rot_body.T)
-    cov_pose0 = np.diag([0.0, 0.0, 0.0, pos_sigma ** 2, pos_sigma ** 2, pos_sigma ** 2])
-    cov_pose0[:3, :3] = cov_rot_body
+    cov_pose0 = np.eye(6) * pos_sigma ** 2
+    cov_pose0[:3, :3] = 0.5 * (cov_rot_body + cov_rot_body.T)
     return gtsam.noiseModel.Gaussian.Covariance(cov_pose0)
 
 
 def _setup_epoch0(tc, obs, graph, values):
     """Initialize FixedLagSmoother and add epoch-0 priors for Pose(0), Vel(0), Bias(0)."""
-    pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs)
+    pose0, tc.tc_bias = _init_pose_and_bias_epoch0(tc, obs)
     tc.imu_params = tc.cfg.imu_params()
     params = gtsam.ISAM2Params()
     params.setFactorization(tc.cfg.factorization)
@@ -142,30 +133,21 @@ def _setup_epoch0(tc, obs, graph, values):
     params.relinearizeSkip = 1
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
     tc.tc_time = 0.0
-    tc.smoother_node_idx = 0
-
+    vel0, mount0 = np.zeros(3), np.zeros(2)
     values.insert(tc.Pose(0), pose0)
-    values.insert(tc.Vel(0), np.zeros(3))
-    values.insert(tc.Bias(0), bias0)
+    values.insert(tc.Vel(0), vel0)
+    values.insert(tc.Bias(0), tc.tc_bias)
+    values.insert(tc.Mount(0), mount0)
     rot_sigma = np.deg2rad(2.0)
     graph.addPriorPose3(tc.Pose(0), pose0, _pose0_world_prior_noise(pose0, rot_sigma))
-    graph.addPriorVector(tc.Vel(0), np.zeros(3),
-                         gtsam.noiseModel.Isotropic.Sigma(3, 1.0))
-    # Accel bias starts at 0 (gravity/tilt unseparated at rest); combine ADIS16505-2
-    # repeatability (2 mg ≈ 0.02 m/s^2) with gravity-projection uncertainty
-    # g * sin(rot_sigma) under Pose(0) tilt prior. Gyro bias is pre-estimated
-    # from stationary samples (0.01 rad/s residual).
+    graph.addPriorVector(tc.Vel(0), vel0, gtsam.noiseModel.Isotropic.Sigma(3, 1.0))
+    # Combine accelerometer repeatability (2 mg) with gravity projected by tilt uncertainty.
     ba0_sigma = float(np.hypot(0.02, 9.81 * np.sin(rot_sigma)))
     graph.addPriorConstantBias(
-        tc.Bias(0), bias0,
-        gtsam.noiseModel.Diagonal.Sigmas(
-            np.array([ba0_sigma, ba0_sigma, ba0_sigma, 0.01, 0.01, 0.01])))
-    mount0 = np.zeros(2)
-    values.insert(tc.Mount(0), mount0)
+        tc.Bias(0), tc.tc_bias, gtsam.noiseModel.Diagonal.Sigmas(np.repeat([ba0_sigma, 0.01], 3)))
     graph.add(gtsam.PriorFactorPoint2(
-        tc.Mount(0), mount0,
-        gtsam.noiseModel.Isotropic.Sigma(2, 0.03)))
-    return gtsam.NavState(pose0, np.zeros(3))
+        tc.Mount(0), mount0, gtsam.noiseModel.Isotropic.Sigma(2, 0.03)))
+    return pose0
 
 
 def run_tc_epoch(tc, obs, obsb, dd, info):
@@ -175,14 +157,14 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
     if tc.isam2 is None:
         if len(dd.sat) < 4:
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
-        key_idx = 0
-        info['tc_epoch'] = 0
-        pred_nav = _setup_epoch0(tc, obs, graph, values)
+        key_idx = info['tc_epoch'] = 0
+        tc.smoother_node_idx = key_idx
+        pred_pose = _setup_epoch0(tc, obs, graph, values)
         gyro_mean, estimate = None, None
     else:
         # 1. IMU preintegration & state prediction
-        tc.smoother_node_idx += 1
-        key_idx = tc.smoother_node_idx
+        prev = tc.smoother_node_idx
+        key_idx = tc.smoother_node_idx = prev + 1
         info['tc_epoch'] = key_idx
         _, tow_obs = time2gpst(obs.t)
         start = tc.imu_idx
@@ -194,8 +176,8 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
 
         estimate = tc.isam2.calculateEstimate()
-        if not estimate.exists(tc.Pose(key_idx - 1)):
-            info['prev_pose_missing'] = key_idx - 1
+        if not estimate.exists(tc.Pose(prev)):
+            info['prev_pose_missing'] = prev
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
         if tc._pending_hold_factors:
             hold_noise = huber_noise(_tc_ar._SIGMA_HOLD_CYC)
@@ -204,28 +186,26 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
                     graph.add(gtsam.BetweenFactorDouble(key_a, key_b, b_val, hold_noise))
             tc._pending_hold_factors.clear()
 
-        pose_prev = estimate.atPose3(tc.Pose(key_idx - 1))
-        vel_prev = estimate.atVector(tc.Vel(key_idx - 1))
-        bias_prev = estimate.atConstantBias(tc.Bias(key_idx - 1))
-        pred_nav = pim.predict(gtsam.NavState(pose_prev, vel_prev), bias_prev)
-        values.insert(tc.Pose(key_idx), pred_nav.pose())
+        nav_prev = gtsam.NavState(estimate.atPose3(tc.Pose(prev)), estimate.atVector(tc.Vel(prev)))
+        bias_prev = estimate.atConstantBias(tc.Bias(prev))
+        pred_nav = pim.predict(nav_prev, bias_prev)
+        pred_pose = pred_nav.pose()
+        values.insert(tc.Pose(key_idx), pred_pose)
         values.insert(tc.Vel(key_idx), pred_nav.velocity())
         values.insert(tc.Bias(key_idx), bias_prev)
         graph.add(gtsam.CombinedImuFactor(
-            tc.Pose(key_idx - 1), tc.Vel(key_idx - 1),
-            tc.Pose(key_idx), tc.Vel(key_idx),
-            tc.Bias(key_idx - 1), tc.Bias(key_idx), pim))
-        mount_prev = np.asarray(estimate.atPoint2(tc.Mount(key_idx - 1)), dtype=float)
-        values.insert(tc.Mount(key_idx), mount_prev)
+            tc.Pose(prev), tc.Vel(prev), tc.Pose(key_idx), tc.Vel(key_idx),
+            tc.Bias(prev), tc.Bias(key_idx), pim))
+        values.insert(tc.Mount(key_idx), estimate.atPoint2(tc.Mount(prev)))
         rw = float(tc.cfg.nhc_calib_rw)
         graph.add(gtsam.BetweenFactorPoint2(
-            tc.Mount(key_idx - 1), tc.Mount(key_idx), np.zeros(2),
+            tc.Mount(prev), tc.Mount(key_idx), np.zeros(2),
             gtsam.noiseModel.Isotropic.Sigma(2, rw)))
 
     # 2. Cycle-slip detection & predicted antenna ECEF
     info['nsat'] = len(dd.sat)
     info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.obs_sd, dd.sat, dd.iu)
-    pred_ecef = tc._antenna_ecef(pred_nav.pose())
+    pred_ecef = tc._antenna_ecef(pred_pose)
 
     # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
     n_dd, active, cp_factors = _tc_factors.build_dd_factors(
@@ -238,14 +218,12 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
         info['nhc'] = True
 
     # 4. Fixed-lag smoother update
-    pose_tc, early = _solve_isam2(
-        tc, graph, values, key_idx, info)
-    if early is not None:
-        return early
+    pose_tc = _solve_isam2(tc, graph, values, key_idx, info)
+    if pose_tc is None:
+        return np.array(tc.nav.x[:3]), 'FLT', 0, info
 
     # 5. Post-fit DDCP integer-jump slip check, then continuous LAMBDA AR
-    flagged, reset = _tc_slip.detect_postfit_slips(
-        tc, tc._last_estimate, cp_factors)
+    flagged, reset = _tc_slip.detect_postfit_slips(tc, tc._last_estimate, cp_factors)
     info['n_postfit_slip'] = len(reset)
     float_antenna_ecef = tc._antenna_ecef(pose_tc)
     tc.nav.x[0:3] = float_antenna_ecef
@@ -287,16 +265,11 @@ class ImuGnssTc:
         self.base_pt = gtsam.Point3(*self.base_ecef)
 
         self.cfg = cfg if cfg is not None else TcConfig.from_env()
-        self._apply_nav_config()
-        self._init_runtime_state()
-
-    def _apply_nav_config(self):
         self.nav.armode = int(self.cfg.armode)
         self.nav.elmin = np.deg2rad(float(self.cfg.elmin_deg))
         self.nav.cnr_min = float(self.cfg.cnr_min_dbhz)
         self.nav.sat_band_plan = True
 
-    def _init_runtime_state(self):
         self.epoch = 0
         self.imu_idx = 0
         self.smoother_node_idx = 0

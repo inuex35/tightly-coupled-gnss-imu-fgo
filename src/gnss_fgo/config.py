@@ -68,9 +68,6 @@ class TcConfig:
         return make_imu_params(self.acc_noise, self.gyro_noise, self.acc_bias_rw, self.gyro_bias_rw)
 
 
-_TC_DEFAULTS = TcConfig()
-
-
 @dataclass
 class BatchConfig:
     """Batch-only runtime options; GNSS/IMU/NHC physics are shared via ``tc``."""

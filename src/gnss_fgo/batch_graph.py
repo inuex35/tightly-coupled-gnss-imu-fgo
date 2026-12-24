@@ -18,14 +18,13 @@ from .batch_preparation import (
     D_SNR, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
 )
 from .factors import (
-    add_code, add_correction, add_phase, correction_key,
+    AMB_GAUGE_SIGMA, IFB_PRIOR_SIGMA, add_code, add_correction, add_phase, correction_key,
     fill_sd_doppler, nhc_factory, projected_factories,
 )
 from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
 # Fixed batch graph / GNC-GM algorithm constants (not user tunables)
 _SCALAR = gtsam.noiseModel.mEstimator.Base.ReweightScheme.Scalar
-_SIG_AMB = 30.0          # [cyc] SD ambiguity gauge prior
 _SIG_FIX = 1e-3          # [cyc] integer DD constraint
 _HUBER_DOP = 1.0         # GNSS-only SD Doppler Huber threshold
 _GNC_C = 4.5             # Geman-McClure scale at mu = 1
@@ -43,7 +42,7 @@ def _iter_sd_doppler_epochs(dop, n_ep):
                          rows[:, D_LAM], rows[:, D_SNR])
 
 
-def add_ambiguities(graph, init, rows, sig_amb):
+def add_ambiguities(graph, init, rows, sig_amb=AMB_GAUGE_SIGMA):
     """Seed each arc once and add per-frequency GLONASS IFB priors."""
     def prior(key, value, sigma):
         if not init.exists(key):
@@ -54,11 +53,11 @@ def add_ambiguities(graph, init, rows, sig_amb):
         glo = r[SYSTEM] == uGNSS.GLO
         if glo:
             freq = int(r[FREQ])
-            prior(GLO_CODE_IFB(freq), 0., 2.)
+            prior(GLO_CODE_IFB(freq), 0., IFB_PRIOR_SIGMA["c"])
             add_correction(graph, init, GLO_CODE_IFB(freq), r[CHANNEL])
         if r[ARC] >= 0:
             if glo:
-                prior(GLO_IFB(freq), 0., 0.5)
+                prior(GLO_IFB(freq), 0., IFB_PRIOR_SIGMA["g"])
                 add_correction(graph, init, GLO_IFB(freq), r[CHANNEL])
             key = (GLO_N if glo else N)(int(r[ARC]))
             prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
@@ -109,7 +108,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
         X(0), pos0_pt, gtsam.noiseModel.Isotropic.Sigma(3, 100.0)))
     graph.add(gtsam.PriorFactorVector(
         V(0), np.zeros(3), gtsam.noiseModel.Isotropic.Sigma(3, 50.0)))
-    add_ambiguities(graph, init, rows, _SIG_AMB)
+    add_ambiguities(graph, init, rows)
     robust = gtsam.noiseModel.mEstimator.Huber.Create(HUBER_K, _SCALAR)
     _append_projected_factors(graph, rows, base, cfg, robust)
     dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
@@ -206,7 +205,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     graph.add(gtsam.PriorFactorConstantBias(B(0), bias0, gtsam.noiseModel.Diagonal.Sigmas(
         np.array([0.05] * 3 + [0.005] * 3))))
 
-    add_ambiguities(graph, init, rows, _SIG_AMB)
+    add_ambiguities(graph, init, rows)
     return graph, init, ecef_T_nav, omega
 
 

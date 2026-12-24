@@ -41,51 +41,46 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
     by_ent = np.argsort(ent, kind="stable")
     enter_at = np.split(by_ent, np.searchsorted(ent[by_ent], np.arange(1, n_ep)))
 
-    front, pos, F = [], {}, np.zeros((0, 0))
+    # Map global columns to local indices in the current front, in both sweeps.
+    # An out-of-bounds index catches references outside a column lifetime.
+    pos = np.full(len(ent), len(ent), dtype=np.intp)
+    front = np.empty(0, dtype=np.intp)
+    F = np.zeros((0, 0))
     steps = []
-    for k in range(n_ep):
-        new = enter_at[k]
+    for k, new in enumerate(enter_at):
         if len(new):
-            m0 = len(front)
-            front.extend(new.tolist())
-            pos.update(zip(new, range(m0, len(front))))
-            G = np.zeros((len(front), len(front)))
-            G[:m0, :m0] = F
-            F = G
-        lo, hi = bounds[k], bounds[k + 1]
-        if hi > lo:
-            pi = np.fromiter((pos[c] for c in rows[lo:hi]), np.int64, hi - lo)
-            pj = np.fromiter((pos[c] for c in cols[lo:hi]), np.int64, hi - lo)
-            np.add.at(F, (pi, pj), vals[lo:hi])
-        e_mask = np.array([eli[c] == k for c in front])
-        ei, ri = np.nonzero(e_mask)[0], np.nonzero(~e_mask)[0]
+            front = np.concatenate((front, new))
+            F = np.pad(F, (0, len(new)))
+        pos[front] = np.arange(len(front))
+        block = slice(bounds[k], bounds[k + 1])
+        np.add.at(F, (pos[rows[block]], pos[cols[block]]), vals[block])
+        eliminate = eli[front] == k
+        ei, ri = np.flatnonzero(eliminate), np.flatnonzero(~eliminate)
         Acho = cho_factor(F[np.ix_(ei, ei)], lower=True)
         B = F[np.ix_(ri, ei)]
-        E_cols, R_cols = [front[q] for q in ei], [front[q] for q in ri]
         W = cho_solve(Acho, B.T)
-        steps.append((E_cols, R_cols, Acho, W))
+        eliminated, front = front[ei], front[ri]
+        pos[eliminated] = len(ent)
+        steps.append((eliminated, front, Acho, W))
         F = F[np.ix_(ri, ri)] - B @ W
-        front = list(R_cols)
-        pos = {c: q for q, c in enumerate(front)}
 
-    out, sig_cols, Sig = {}, [], np.zeros((0, 0))
+    out, Sig = {}, np.zeros((0, 0))
     for k in range(n_ep - 1, -1, -1):
         E_cols, R_cols, Acho, W = steps[k]
         S_EE = cho_solve(Acho, np.eye(len(E_cols)))
-        if R_cols:
-            spos = {c: q for q, c in enumerate(sig_cols)}
-            idx = np.array([spos[c] for c in R_cols])
+        if len(R_cols):
+            idx = pos[R_cols]
             S_RR = Sig[np.ix_(idx, idx)]
             S_ER = -W @ S_RR
             S_EE -= S_ER @ W.T
             Sig = np.block([[S_EE, S_ER], [S_ER.T, S_RR]])
         else:
             Sig = S_EE
-        sig_cols = E_cols + R_cols
+        pos[np.concatenate((E_cols, R_cols))] = np.arange(len(Sig))
         if k in epoch_cols:
-            spos = {c: q for q, c in enumerate(sig_cols)}
-            idx = np.array([spos[c] for c in epoch_cols[k]])
+            idx = pos[np.asarray(epoch_cols[k], dtype=np.intp)]
             out[k] = Sig[np.ix_(idx, idx)]
+        pos[enter_at[k]] = len(ent)
     return out
 
 
@@ -224,8 +219,7 @@ def dd_problems(groups, values, cov):
     for k, (pairs, arcs) in groups.items():
         if len(pairs) < min_fixed:
             continue
-        ir = np.searchsorted(arcs, pairs[:, 0])
-        it = np.searchsorted(arcs, pairs[:, 1])
+        ir, it = np.searchsorted(arcs, pairs.T)
         Q = cov[k]
         sd = sd_all[arcs]
         Qa = Q[np.ix_(it, it)] - Q[np.ix_(it, ir)] - Q[np.ix_(ir, it)] + Q[np.ix_(ir, ir)]
