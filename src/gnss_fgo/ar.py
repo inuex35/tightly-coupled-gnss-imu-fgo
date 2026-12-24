@@ -38,6 +38,20 @@ def ffrt_ratio_threshold(nb: int, p0: float = _FFRT_P0,
     return float(np.clip(th, thresar_min, thresar_max))
 
 
+def partial_params(ratio=None):
+    """Use the same success and ratio tests for full and partial fixes."""
+    params = gtsam.GnssPartialAmbiguityParams(
+        _PAR_P0, _FFRT_MAX_RATIO if ratio is None else ratio, _MIN_FIX,
+        gtsam.LatticeReduction.MLAMBDA)
+    if ratio is None:
+        params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(nb)
+    return params
+
+
+def enough_satellites(satellites):
+    return len(set(satellites)) >= _MIN_SATS
+
+
 def _ambiguity_bands(keys, elevations, el_mask):
     """One parallel-edge group per constellation and frequency, no pivot selection."""
     bands = {}
@@ -64,10 +78,10 @@ def cycle_indices(basis):
     return neg, pos
 
 
-def _hold_constraints(cond, integers):
+def _hold_constraints(amb_graph, integers):
     """BetweenFactorDouble(a, b, n) enforces b - a = n."""
-    keys = cond.edge_keys
-    neg, pos = cycle_indices(cond.cycle_basis)
+    keys = [edge.key for edge in amb_graph.edges()]
+    neg, pos = cycle_indices(amb_graph.cycleBasis())
     return [(keys[i], keys[j], float(n)) for i, j, n in zip(neg, pos, integers, strict=True)]
 
 
@@ -84,20 +98,16 @@ def _resolve(tc, sat, el, active, key_pose):
         elevations = {s: tc.nav.el[s - 1] for s in sat}
     keys = [sf for sf, key in active.items() if est.exists(key)]
     bands = _ambiguity_bands(keys, elevations, float(tc.nav.elmaskar))
-    if len({s for group in bands for s, _ in group}) < _MIN_SATS:
+    if not enough_satellites(s for group in bands for s, _ in group):
         return 0, None
     amb_graph = ambiguity_graph([[active[sf] for sf in group] for group in bands])
     isam2 = tc.isam2.getISAM2()
-    cond = ManifoldAmbiguityConditioner(amb_graph)
-    if len(cond.cycle_basis) < _MIN_FIX:
+    if len(amb_graph.cycleBasis()) < _MIN_FIX:
         return 0, None
 
-    params = gtsam.GnssPartialAmbiguityParams(
-        _PAR_P0, _FFRT_MAX_RATIO, _MIN_FIX, gtsam.LatticeReduction.MLAMBDA)
-    params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(nb)
-
     try:
-        res = cond.resolve_partial(isam2, est, [key_pose], params)
+        cond = ManifoldAmbiguityConditioner(amb_graph, isam2, est, [key_pose])
+        res = cond.resolve_partial(partial_params())
     except (RuntimeError, IndexError, ValueError):
         return 0, None
 
@@ -105,19 +115,18 @@ def _resolve(tc, sat, el, active, key_pose):
         if os.environ.get("USE_BIE", "1") != "0":
             k_best = int(os.environ.get("BIE_K", "10"))
             try:
-                hyb = cond.resolve_hybrid(
-                    isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
-                return 0, tc._antenna_ecef(hyb.bie_values.atPose3(key_pose))
+                hyb = cond.resolve_hybrid(k_best)
+                return 0, tc._antenna_ecef(cond.retract(hyb.bieState()).atPose3(key_pose))
             except (RuntimeError, IndexError, ValueError):
                 pass
         return 0, None
 
-    fixed_pos = tc._antenna_ecef(res.target_values.atPose3(key_pose))
+    fixed_pos = tc._antenna_ecef(cond.retract(res.targetState).atPose3(key_pose))
 
-    if tc.nav.armode >= 2 and res.num_fixed == res.num_total:
-        integers = np.rint(np.linalg.solve(res.z_transform, res.fixed_z))
-        tc._pending_hold_factors.extend(_hold_constraints(cond, integers))
-    return int(res.num_fixed), fixed_pos
+    if tc.nav.armode >= 2 and res.numFixed == res.numTotal:
+        integers = np.rint(np.linalg.solve(res.zTransform, res.fixedZ))
+        tc._pending_hold_factors.extend(_hold_constraints(amb_graph, integers))
+    return int(res.numFixed), fixed_pos
 
 
 def run_ar(tc, sat, el, active, key_pose):

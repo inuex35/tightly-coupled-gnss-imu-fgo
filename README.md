@@ -31,6 +31,8 @@ local GTSAM build and a lever arm of (0.31, 0, 0.55) m in the vehicle frame (for
 Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
 below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
 Each total pools all 58,706 epochs across the six drives.
+The batch results below predate the stricter per-epoch AR checks described in
+[Architecture](#architecture).
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
 
@@ -133,11 +135,23 @@ The GNSS frontend supplies per-satellite wavelengths. Both pipelines use
 GTSAM clock projection per constellation and frequency. For GLONASS, they link
 channel corrections to separate code and phase IFB slopes per band with a
 0.1 mm constraint standard deviation.
-`AmbiguityGraph` supplies the integer cycle basis. Batch AR projects selected
-arc covariances onto these cycles and merges consistent integer constraints
-across epochs. A batch FIX requires at least four independent differences
-and four satellites. The residual spread within each resolved component must
-be at most 5 cm. GLONASS ambiguities remain float. Both pipelines convert rover
+
+Both pipelines build integer cycles with `AmbiguityGraph` and require at least
+five eligible satellites. They test the full MLAMBDA solution first, then
+progressively smaller subsets in Z space. Each candidate needs at least 12
+integer combinations, 99.5% bootstrapped success probability and a passing
+dimension-dependent FFRT ratio. GLONASS ambiguities remain float.
+
+Sequential AR uses GTSAM to condition the pose in the iSAM2 tangent space.
+Only a full fix is held across updates. Batch AR applies the same criteria
+to selected arc covariances. Setting `AR_RATIO` overrides FFRT for both full
+and partial batch candidates. Only integer differences recoverable from the
+fixed combinations can be merged across epochs. A batch FIX additionally
+requires a local solution consistent with the merged constraints, at least
+four independent differences across four or more satellites, and at most
+5 cm of carrier residual spread within each resolved component.
+
+Both pipelines convert rover
 Doppler to range rate using each signal's wavelength and SNR-based noise.
 GTSAM projects out the common receiver clock drift once per epoch.
 This requires neither a reference satellite nor base-station Doppler.

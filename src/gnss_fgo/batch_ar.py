@@ -11,7 +11,7 @@ from scipy.linalg import cho_factor, cho_solve
 
 from cssrlib.gnss import uGNSS
 
-from .ar import ambiguity_graph, cycle_indices, ffrt_ratio_threshold
+from .ar import ambiguity_graph, cycle_indices, enough_satellites, partial_params
 from .batch_preparation import ARC, EPOCH, SAT, SYSTEM, observation_groups
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
@@ -124,19 +124,24 @@ class ArcUnion:
 
 def group_epochs(rows):
     """Build independent integer differences from the same cycle basis as sequential AR."""
-    epochs = {}
+    epochs, satellites = {}, {}
     for band in observation_groups(rows):
         if band[0, SYSTEM] == uGNSS.GLO:
             continue
-        arcs = band[band[:, ARC] >= 0, ARC].astype(int)
+        phase = band[band[:, ARC] >= 0]
+        arcs = phase[:, ARC].astype(int)
         if len(arcs) >= 2:
-            epochs.setdefault(int(band[0, EPOCH]), []).append([N(int(a)) for a in arcs])
+            k = int(band[0, EPOCH])
+            satellites.setdefault(k, set()).update(phase[:, SAT])
+            epochs.setdefault(k, []).append([N(int(a)) for a in arcs])
     out = {}
     for k, bands in epochs.items():
         graph = ambiguity_graph(bands)
         arcs = np.array([gtsam.Symbol(edge.key).index() for edge in graph.edges()], dtype=int)
         neg, pos = cycle_indices(graph.cycleBasis())
-        out[k] = (np.column_stack((arcs[neg], arcs[pos])), np.sort(arcs))
+        # Keep the arc lifetimes for selected inversion even if AR is ineligible.
+        pairs = np.column_stack((arcs[neg], arcs[pos]))
+        out[k] = (pairs if enough_satellites(satellites[k]) else pairs[:0], np.sort(arcs))
     return out
 
 
@@ -214,9 +219,10 @@ def dd_problems(groups, values, cov):
     narc = max(int(arcs[-1]) for _, arcs in groups.values()) + 1
     sd_all = np.array([values.atDouble(N(a)) if values.exists(N(a)) else np.nan
                        for a in range(narc)])
+    min_fixed = partial_params().minFixed
     probs = []
     for k, (pairs, arcs) in groups.items():
-        if len(pairs) < 4:
+        if len(pairs) < min_fixed:
             continue
         ir = np.searchsorted(arcs, pairs[:, 0])
         it = np.searchsorted(arcs, pairs[:, 1])
@@ -227,54 +233,38 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def _closest(lattice, a):
-    result = lattice.kClosestIntegers(np.asarray(a, float), 2)
-    first, second = result.squaredDistances[:2]
-    return np.rint(result.coordinates[0]).astype(int), float(second / max(first, 1e-12))
-
-
-def _solve_partial_one(a, Q, min_pairs=4, ratio_min=None, par_p0=0.995, max_trials=8):
-    """Reuse the full MLAMBDA lattice for Z-space partial AR on rejection."""
-    n = len(a)
+def _solve_partial_one(a, Q, ratio_min=None):
+    """Mirror AmbiguityGraph.resolvePartial on the selected cycle covariance."""
+    params = partial_params(ratio_min)
+    threshold_fn = params.ratioThresholdFn
     try:
-        lat = gtsam.Lattice.FromCovariance(np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
-        best, ratio = _closest(lat, a)
-        threshold = ratio_min if ratio_min is not None else ffrt_ratio_threshold(n)
-        if ratio >= threshold:
-            return np.arange(n), best, ratio
-        if n <= min_pairs:
-            return None, None, 0.0
-        iZt = np.rint(lat.unimodularTransform()).T
-        z = np.linalg.solve(iZt, a)
+        lat = gtsam.Lattice.FromCovariance(Q, params.reduction)
+        # u = W.T z. GTSAM rounds the integer inverse before transforming u.
+        z_to_cycles = np.rint(lat.unimodularTransform()).T
+        z = np.rint(np.linalg.inv(z_to_cycles)) @ a
+        for k in range(len(a) - params.minFixed + 1):
+            ps = lat.bootstrappedSuccessRate(k)
+            if ps < params.minSuccessRate:
+                continue
+            threshold = threshold_fn(len(a) - k, ps) if threshold_fn else params.ratioThreshold
+            result = lat.reducedSuffix(k).kClosestIntegers(z[k:], 2)
+            first, second = result.squaredDistances[:2]
+            if not (second > first and second >= threshold * first):
+                continue
+            # Only original differences independent of every unfixed Z can
+            # become between-arc constraints in the whole-run graph.
+            keep = np.flatnonzero(np.all(z_to_cycles[:, :k] == 0, axis=1))
+            integers = np.rint(z_to_cycles[keep, k:] @ result.coordinates[0]).astype(int)
+            return keep, integers, float(second / first) if first else np.inf
     except (np.linalg.LinAlgError, ValueError, RuntimeError):
-        return None, None, 0.0
-    kmax = n - min_pairs
-    k = 1
-    while k < kmax and lat.bootstrappedSuccessRate(k) < par_p0:
-        k += 1
-    if lat.bootstrappedSuccessRate(k) < par_p0:
-        return None, None, 0.0
-    for _ in range(max_trials):
-        if k > kmax:
-            return None, None, 0.0
-        keep = np.flatnonzero(np.all(iZt[:, :k] == 0.0, axis=1))
-        if len(keep) < min_pairs:
-            return None, None, 0.0
-        try:
-            zpar, ratio = _closest(lat.reducedSuffix(k), z[k:])
-        except (np.linalg.LinAlgError, ValueError, RuntimeError):
-            return None, None, 0.0
-        if ratio >= ffrt_ratio_threshold(n - k):
-            best_keep = np.rint(iZt[keep, k:] @ zpar).astype(int)
-            return keep, best_keep, ratio
-        k += max(1, (kmax - k) // 4)
+        pass
     return None, None, 0.0
 
 
-def _solve_epochs(probs, workers, min_pairs, ratio_min):
+def _solve_epochs(probs, workers, ratio_min):
     """Keep epoch order in both the serial and process-pool paths."""
     workers = workers or os.cpu_count() or 1
-    tasks = [(a, Q, min_pairs, ratio_min) for _, _, a, Q in probs]
+    tasks = [(a, Q, ratio_min) for _, _, a, Q in probs]
     if workers <= 1 or len(tasks) < _MIN_PARALLEL:
         return [_solve_partial_one(*task) for task in tasks]
     size = -(-len(tasks) // (4 * workers))
@@ -282,14 +272,14 @@ def _solve_epochs(probs, workers, min_pairs, ratio_min):
         return list(pool.map(_solve_partial_one, *zip(*tasks), chunksize=size))
 
 
-def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
+def resolve(groups, values, cov, ratio_min=None, workers=0):
     """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
     probs = dd_problems(groups, values, cov)
     stats = {"problems": len(probs), "ratio_pass": 0, "new": 0, "same": 0, "conflict": 0}
-    solutions = _solve_epochs(probs, workers, min_pairs, ratio_min)
+    solutions = _solve_epochs(probs, workers, ratio_min)
     full, partial = [], []
     for (k, pairs, _, _), (keep, best, ratio) in zip(probs, solutions, strict=True):
-        if keep is not None:
+        if keep is not None and len(keep) >= _FIX_MIN_PAIRS:
             bucket = full if len(keep) == len(pairs) else partial
             bucket.append((ratio, k, pairs[keep], best))
     # Stable sort preserves full fixes ahead of partial fixes at equal ratios.
@@ -320,7 +310,8 @@ _FIX_MIN_SATS = 4
 
 
 def validate_fix(rows, accepted, cp_res, n_ep,
-                 fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS):
+                 fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS,
+                 *, local_pass=None):
     """Count independent resolved differences and bound their residual spread in meters."""
     uf = ArcUnion(accepted)
     n_res = np.zeros(n_ep, dtype=int)
@@ -349,4 +340,7 @@ def validate_fix(rows, accepted, cp_res, n_ep,
             worst[k] = max(worst[k], spread)
     sats = np.fromiter(map(len, sat_sets), dtype=int, count=n_ep)
     enough = (n_res >= fix_min_pairs) & (sats >= fix_min_sats)
+    # Other epochs can constrain this solution, but cannot grant a local FIX.
+    if local_pass is not None:
+        enough &= local_pass
     return enough & (worst <= fix_res), enough & (worst > fix_res), worst
