@@ -24,7 +24,7 @@ class SatState:
 
 @dataclass
 class SatStateMap:
-    """Per-(sat, freq) ``SatState`` map, slip detectors' history, and DD ref sats."""
+    """Per-signal arc states, slip history and GLONASS bias keys."""
 
     track: dict = field(default_factory=dict)            # {(sat,f): SatState}
     prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): gf [m]}
@@ -40,13 +40,6 @@ class SatStateMap:
             st = SatState()
             self.track[key] = st
         return st
-
-    def keys(self):
-        return self.track.keys()
-
-    def amb_keys_dict(self) -> dict:
-        return {k: st.amb_key for k, st in self.track.items()
-                if st.amb_key is not None}
 
 
 def detect_gf_slip(obs, row, s, lams, nf, prev_gf, thres, epoch_idx=None) -> bool:
@@ -172,9 +165,8 @@ def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
             reset_keys.add((s, f))
 
     maxout = tc._sat_states.maxout
-    for key in list(tc._sat_states.keys()):
+    for key, st in tc._sat_states.track.items():
         if key not in current_sats:
-            st = tc._sat_states.get(*key)
             st.outage_count += 1
             if st.outage_count > maxout:
                 reset_keys.add(key)
@@ -186,4 +178,4 @@ def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
             sat_st.amb_key = None
             n_reset += 1
         sat_st.amb_gen += 1
-    return n_reset, reset_keys
+    return n_reset

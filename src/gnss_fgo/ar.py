@@ -8,7 +8,6 @@ import numpy as np
 from cssrlib.gnss import sat2prn, uGNSS
 
 from .manifold_ar import ManifoldAmbiguityConditioner
-from .utils import huber_noise
 
 _log = logging.getLogger(__name__)
 
@@ -72,61 +71,35 @@ def _hold_constraints(cond, integers):
     return [(keys[i], keys[j], float(n)) for i, j, n in zip(neg, pos, integers, strict=True)]
 
 
-def _sat_map(sat_list, values, fallback_fn):
-    if isinstance(values, dict):
-        return {int(k): float(v) for k, v in values.items()}
-    if values is not None and len(values) == len(sat_list):
-        return {int(s): float(v) for s, v in zip(sat_list, values)}
-    return {int(s): float(fallback_fn(int(s))) for s in sat_list}
-
-
-def _build_ambiguity_graph(tc, sat_list, amb_dict, el, visible_sat_freqs, seeded_sat_freqs):
-    smoother = tc.isam2
-    if smoother is None:
-        return None
-    est = smoother.calculateEstimate()
-    present = set(sat_list)
-    elev = _sat_map(sat_list, el, lambda s: tc.nav.el[s - 1])
-    keys = [sf for sf, key in amb_dict.items()
-            if sf[0] in present and est.exists(key)
-            and (visible_sat_freqs is None or sf in visible_sat_freqs)
-            and (not seeded_sat_freqs or sf not in seeded_sat_freqs)]
-    bands = _ambiguity_bands(keys, elev, float(tc.nav.elmaskar))
+def _resolve(tc, sat, el, active, key_pose):
+    """Resolve only continuing, unflagged arcs in the current smoother estimate."""
+    est = tc._last_estimate
+    if not active or not est.exists(key_pose):
+        return 0, None
+    if isinstance(el, dict):
+        elevations = el
+    elif el is not None and len(el) == len(sat):
+        elevations = dict(zip(sat, el))
+    else:
+        elevations = {s: tc.nav.el[s - 1] for s in sat}
+    keys = [sf for sf, key in active.items() if est.exists(key)]
+    bands = _ambiguity_bands(keys, elevations, float(tc.nav.elmaskar))
     if len({s for group in bands for s, _ in group}) < _MIN_SATS:
-        return None
-    graph = ambiguity_graph([[amb_dict[sf] for sf in group] for group in bands])
-    return smoother.getISAM2(), est, graph
-
-
-def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
-             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False):
-    """Run GTSAM Z-space PAR on ISAM2 with Pose3 target. Returns (n_fixed, fixed_pos)."""
-    if key_pose is None:
         return 0, None
-    built = _build_ambiguity_graph(
-        tc, sat_list, amb_dict, el=el,
-        visible_sat_freqs=visible_sat_freqs, seeded_sat_freqs=seeded_sat_freqs)
-    if built is None:
-        return 0, None
-    isam2, est, amb_graph = built
+    amb_graph = ambiguity_graph([[active[sf] for sf in group] for group in bands])
+    isam2 = tc.isam2.getISAM2()
     cond = ManifoldAmbiguityConditioner(amb_graph)
-    n_cycles = len(cond.cycle_basis)
-    if not est.exists(key_pose) or n_cycles < _MIN_FIX:
+    if len(cond.cycle_basis) < _MIN_FIX:
         return 0, None
 
     params = gtsam.GnssPartialAmbiguityParams(
-        _PAR_P0 if allow_partial else 0.0, _FFRT_MAX_RATIO,
-        _MIN_FIX if allow_partial else n_cycles, gtsam.LatticeReduction.MLAMBDA)
-    params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(
-        nb, p0=_FFRT_P0, thresar_min=_FFRT_MIN_RATIO, thresar_max=_FFRT_MAX_RATIO)
+        _PAR_P0, _FFRT_MAX_RATIO, _MIN_FIX, gtsam.LatticeReduction.MLAMBDA)
+    params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(nb)
 
     try:
         res = cond.resolve_partial(isam2, est, [key_pose], params)
     except (RuntimeError, IndexError, ValueError):
         return 0, None
-    def pose_to_ant_ecef(pose):
-        ecef = tc.R_enu2ecef @ np.asarray(pose.translation(), dtype=float) + tc.base_ecef
-        return tc._antenna_ecef(pose, ecef) if hasattr(tc, "_antenna_ecef") else ecef
 
     if not res.fixed:
         if os.environ.get("USE_BIE", "1") != "0":
@@ -134,37 +107,25 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
             try:
                 hyb = cond.resolve_hybrid(
                     isam2, est, [key_pose], k_best, gtsam.LatticeReduction.MLAMBDA)
-                return 0, pose_to_ant_ecef(hyb.bie_values.atPose3(key_pose))
+                return 0, tc._antenna_ecef(hyb.bie_values.atPose3(key_pose))
             except (RuntimeError, IndexError, ValueError):
                 pass
         return 0, None
 
-    fixed_pos = pose_to_ant_ecef(res.target_values.atPose3(key_pose))
+    fixed_pos = tc._antenna_ecef(res.target_values.atPose3(key_pose))
 
     if tc.nav.armode >= 2 and res.num_fixed == res.num_total:
         integers = np.rint(np.linalg.solve(res.z_transform, res.fixed_z))
-        holds = _hold_constraints(cond, integers)
-        if hasattr(tc, "_pending_hold_factors"):
-            tc._pending_hold_factors.extend(holds)
-        else:
-            graph = gtsam.NonlinearFactorGraph()
-            noise = huber_noise(_SIGMA_HOLD_CYC)
-            for a, b, n in holds:
-                graph.add(gtsam.BetweenFactorDouble(a, b, n, noise))
-            tc.isam2.update(graph, gtsam.Values(), gtsam.FixedLagSmootherKeyTimestampMap())
+        tc._pending_hold_factors.extend(_hold_constraints(cond, integers))
     return int(res.num_fixed), fixed_pos
 
 
-def run_ar(tc, sat, el, amb_dict, key_pose=None,
-           visible_sat_freqs=None, seeded_sat_freqs=None):
-    """Run GTSAM Z-space PAR (full fix with partial-AR fallback). Returns (n_fixed, fixed_pos)."""
+def run_ar(tc, sat, el, active, key_pose):
+    """Run Z-space PAR and mark a successful integer fix."""
     if tc.nav.armode == 0:
         return 0, None
     try:
-        n_fixed, fixed_pos = _resolve(
-            tc, [int(x) for x in sat], amb_dict, key_pose, el=el,
-            visible_sat_freqs=visible_sat_freqs,
-            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True)
+        n_fixed, fixed_pos = _resolve(tc, sat, el, active, key_pose)
     except Exception as ex:
         _log.warning("run_ar failed: %s", ex)
         return 0, None

@@ -41,25 +41,26 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     iu, ir_map = list(range(n)), {int(s): i for i, s in enumerate(sats)}
 
     graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
-    n_dd, vis, _ = factors.build_dd_factors(
+    n_dd, active, _ = factors.build_dd_factors(
         tc, graph, values, obs, obsb, obs_sd,
-        rs, rs, sats, np.array([1.0, 0.7, 0.5]), iu, ir_map,
+        rs, rs, sats, iu, ir_map,
         gtsam.symbol('x', 0), gtsam.Point3(0.0, 0.0, 0.0))
     assert n_dd == 4
-    assert vis == {(int(s), 0) for s in sats}
+    assert not active
+    assert all(values.exists(tc.N(s, 0)) for s in sats)
     assert values.exists(gtsam.symbol('g', 0))
     assert values.exists(gtsam.symbol('c', 0))
 
     # Missing phase on the highest satellite must not suppress the other pair.
     obs_sd.L[0, 0] = 0.
-    n_dd, vis, _ = factors.build_dd_factors(
+    n_dd, active, _ = factors.build_dd_factors(
         tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, obs_sd,
-        rs, rs, sats, np.array([1.0, 0.7, 0.5]), iu, ir_map,
-        gtsam.symbol('x', 1), np.zeros(3))
+        rs, rs, sats, iu, ir_map,
+        gtsam.symbol('x', 1), np.zeros(3), existing_estimate=values)
     assert n_dd == 3
-    assert vis == {(int(s), 0) for s in sats[1:]}
+    assert set(active) == {(int(s), 0) for s in sats[1:]}
 
-    seq_dop = factors._doppler_rows(tc, obs, obs_sd, rs, vs, sats, np.ones(n), iu)
+    seq_dop = factors._doppler_rows(tc, obs, obs_sd, rs, vs, sats, iu)
     batch_dop = []
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
     assert len(seq_dop) == len(batch_dop) == 3
