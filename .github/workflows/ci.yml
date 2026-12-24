@@ -8,9 +8,6 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    env:
-      # GTSAM #3056. The current PyPI wheel lacks satellite-difference factors.
-      GTSAM_REV: 544fc5867361f7896b8a9d245f6b09db2d13a426
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,33 +20,18 @@ jobs:
           pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
         run: python -m pyflakes src/gnss_fgo/ tests/ examples/
-      - uses: actions/cache@v4
-        id: gtsam
-        with:
-          path: |
-            .gtsam-build/python/gtsam
-            .gtsam-build/gtsam/libgtsam*.so*
-            .gtsam-build/gtsam/3rdparty/metis/libmetis/libmetis*.so*
-          key: gtsam-ubuntu24-py312-${{ env.GTSAM_REV }}-${{ hashFiles('.github/workflows/ci.yml') }}
-      - uses: actions/checkout@v4
-        if: steps.gtsam.outputs.cache-hit != 'true'
-        with:
-          repository: borglab/gtsam
-          ref: ${{ env.GTSAM_REV }}
-          path: .gtsam
-          persist-credentials: false
-      - name: Build GTSAM Python bindings
-        if: steps.gtsam.outputs.cache-hit != 'true'
-        run: |
-          pip install pyparsing
-          cmake -S .gtsam -B .gtsam-build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
-            -DGTSAM_BUILD_PYTHON=ON -DGTSAM_BUILD_UNSTABLE=OFF \
-            -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
-            -DGTSAM_WITH_TBB=OFF -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
-            -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF
-          cmake --build .gtsam-build --target gtsam_py --parallel 3
-      - name: Unit tests
+      - name: Install GTSAM with satellite-difference bindings
         env:
-          PYTHONPATH: ${{ github.workspace }}/.gtsam-build/python
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Use the upstream Linux wheel until the full platform matrix publishes to PyPI.
+          if ! pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'; then
+            gh run download 51396602992 -R borglab/gtsam \
+              -n cibw-wheels-cp312-manylinux_x86_64 -D "$RUNNER_TEMP/wheels"
+            cd "$RUNNER_TEMP/wheels"
+            wheel=gtsam_develop-4.3.2.dev202612231738-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+            echo "7ee125ebb1704a22e7262dd42b9ec051fa6ae26682a89a7de1f8ea13deac1a08  $wheel" | sha256sum -c -
+            pip install "$wheel"
+          fi
+      - name: Unit tests
         run: pytest tests/ -v -s

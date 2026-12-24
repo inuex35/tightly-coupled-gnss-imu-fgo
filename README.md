@@ -64,9 +64,9 @@ There is no local C++ extension or `_extra_factors` build step.
 GLONASS needs the satellite-difference Python bindings from
 [GTSAM #3034](https://github.com/borglab/gtsam/pull/3034).
 The `gtsam-develop` wheel `4.3.2.dev202612200429` predates those bindings.
-If your wheel lacks them, use the GTSAM source build in
-[CI](.github/workflows/ci.yml), which pins [#3056](https://github.com/borglab/gtsam/pull/3056).
-Set `PYTHONPATH` to the build’s `python` directory when using that build.
+If PyPI still serves that version, [CI](.github/workflows/ci.yml) uses the
+[upstream Linux x86_64 wheel for Python 3.12](https://github.com/borglab/gtsam/actions/runs/51396602992)
+from December 23. See the CI workflow for the download command and SHA-256.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
@@ -81,7 +81,7 @@ builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install gtsam-develop
+uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'  # or the downloaded wheel
 uv pip install -e .
 ```
 

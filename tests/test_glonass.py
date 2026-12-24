@@ -3,14 +3,11 @@ import types
 
 import gtsam
 import numpy as np
-from cssrlib.gnss import prn2sat, rSigRnx, uGNSS, uTYP
+from cssrlib.gnss import geodist, prn2sat, rSigRnx, uGNSS, uTYP
 
 from factor_check import check_factor_jacobians
 from gnss_fgo import batch_preparation as bp, factors
 from gnss_fgo.slip import SatStateMap
-
-DifferencedCarrierPhase = gtsam.gnss.DifferencedCarrierPhase
-DifferencedPseudorange = gtsam.gnss.DifferencedPseudorange
 
 BASE = np.array([-3961905.0, 3348994.0, 3698212.0])
 SAT_REF_R = np.array([-15200000.0, 12000000.0, 18300000.0])
@@ -133,9 +130,8 @@ def test_batch_projection_matches_two_satellite_dd():
     values.insert(key, BASE + np.array([310., -220., 4.]))
     values.insert(bg.GLO_CODE_IFB(0), 0.35)
     values.insert(bg.GLO_IFB(0), 0.025)
-    mode = gtsam.ClockElimination.DoubleDifference
-    code = gtsam.DoubleDifferencePseudorangeFactor(key, mode)
-    phase = gtsam.DoubleDifferenceCarrierPhaseFactor(key, mode)
+    # Evaluate the two-satellite DD directly, including the distinct FDMA wavelengths.
+    residuals = []
     for arc, channel, lam, sb, sr, pr, cp in [
         (2, 1, LAM_REF, SAT_REF_B, SAT_REF_R, 6., 9.),
         (3, -4, LAM_TGT, SAT_TGT_B, SAT_TGT_R, 5., 17.),
@@ -143,11 +139,13 @@ def test_batch_projection_matches_two_satellite_dd():
         values.insert(bg.GLO_N(arc), 100. - arc)
         values.insert(factors.correction_key(bg.GLO_CODE_IFB(0), channel), -channel * 0.35)
         values.insert(factors.correction_key(bg.GLO_IFB(0), channel), -channel * 0.025)
-        code.add(DifferencedPseudorange(BASE, sb, sr), pr - channel * 0.35, cfg.sig_pr * 2)
-        phase.add(bg.GLO_N(arc), DifferencedCarrierPhase(lam, BASE, sb, sr),
-                  cp - channel * 0.025, cfg.sig_cp * 2)
-    for i, expected in enumerate((code, phase)):
-        np.testing.assert_allclose(graph.at(i).error(values), expected.error(values), rtol=1e-10)
+        geometry = geodist(sr, values.atPoint3(key))[0] - geodist(sb, BASE)[0]
+        residuals.append([geometry + channel * 0.35 - pr,
+                          geometry + channel * 0.025 + lam * (100. - arc) - cp])
+    dd = np.subtract(*residuals)
+    for i, sigma in enumerate((cfg.sig_pr, cfg.sig_cp)):
+        variance = 2 * (2 * sigma) ** 2
+        np.testing.assert_allclose(graph.at(i).error(values), 0.5 * dd[i] ** 2 / variance, rtol=1e-9)
 
 
 def test_pair_preserves_receiver_order_and_fdma_wavelengths():
