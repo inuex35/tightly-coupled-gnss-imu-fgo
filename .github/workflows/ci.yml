@@ -46,7 +46,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ \
             -DGTSAM_BUILD_PYTHON=ON -DGTSAM_BUILD_UNSTABLE=OFF \
             -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF \
-            -DGTSAM_WITH_TBB=OFF -DGTSAM_USE_BOOST_FEATURES=OFF \
+            -DGTSAM_WITH_TBB=OFF -DGTSAM_USE_BOOST_FEATURES=OFF -DGTSAM_ENABLE_BOOST_SERIALIZATION=OFF \
             -DGTSAM_BUILD_WITH_MARCH_NATIVE=OFF
           cmake --build .gtsam-build --target gtsam_py --parallel 3
       - name: Unit tests

@@ -58,11 +58,15 @@ These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the
 
 ## Quick start
 
-GLONASS requires GTSAM satellite-difference factors with correction keys and
-per-satellite carrier wavelengths (see [GTSAM PR #3056](https://github.com/borglab/gtsam/pull/3056)).
-The GNSS frontend supplies wavelengths. Both estimators link channel corrections
-to separate code and phase IFB slopes per band (0.1 mm constraint sigma).
-GLONASS ambiguities remain float.
+This repository is Python-only. It uses upstream GTSAM factors directly.
+There is no local C++ extension or `_extra_factors` build step.
+
+GLONASS needs the satellite-difference Python bindings from
+[GTSAM #3034](https://github.com/borglab/gtsam/pull/3034).
+The `gtsam-develop` wheel `4.3.2.dev202612200429` predates those bindings.
+If your wheel lacks them, use the GTSAM source build in
+[CI](.github/workflows/ci.yml), which pins [#3056](https://github.com/borglab/gtsam/pull/3056).
+Set `PYTHONPATH` to the build’s `python` directory when using that build.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
@@ -71,12 +75,20 @@ pixi install
 pixi run install-py
 ```
 
-Or with `uv`:
+Or with `uv` on Ubuntu 24.04. The `cssrlib` dependency in `pyproject.toml`
+builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 
 ```bash
-uv venv && source .venv/bin/activate
+sudo apt-get install -y build-essential libeigen3-dev
+uv venv --python 3.12 && source .venv/bin/activate
 uv pip install gtsam-develop
 uv pip install -e .
+```
+
+Verify the GLONASS bindings in the active environment (use `pixi run python` with pixi):
+
+```bash
+python -c "from gtsam import SatelliteDifferencePseudorangeFactor, SatelliteDifferencePseudorangeFactorArm, SatelliteDifferenceCarrierPhaseFactor, SatelliteDifferenceCarrierPhaseFactorArm"
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
@@ -102,7 +114,10 @@ projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
 
 ## Architecture
 
-Both pipelines use GTSAM clock projection per constellation and frequency.
+The GNSS frontend supplies per-satellite wavelengths. Both pipelines use
+GTSAM clock projection per constellation and frequency. For GLONASS, they link
+channel corrections to separate code and phase IFB slopes per band with a
+0.1 mm constraint standard deviation.
 `AmbiguityGraph` supplies the integer cycle basis. Batch AR projects selected
 arc covariances onto these cycles and merges consistent integer constraints
 across epochs. A batch FIX requires at least four independent differences
