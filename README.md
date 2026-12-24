@@ -31,7 +31,7 @@ local GTSAM build and a lever arm of (0.31, 0, 0.55) m in the vehicle frame (for
 Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
 below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
 Each total pools all 58,706 epochs across the six drives.
-The batch results below predate the stricter per-epoch AR checks described in
+The batch results below predate the shared AR candidate checks described in
 [Architecture](#architecture).
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
@@ -146,10 +146,11 @@ Sequential AR uses GTSAM to condition the pose in the iSAM2 tangent space.
 Only a full fix is held across updates. Batch AR applies the same criteria
 to selected arc covariances. Setting `AR_RATIO` overrides FFRT for both full
 and partial batch candidates. Only integer differences recoverable from the
-fixed combinations can be merged across epochs. A batch FIX additionally
-requires a local solution consistent with the merged constraints, at least
-four independent differences across four or more satellites, and at most
-5 cm of carrier residual spread within each resolved component.
+fixed combinations can be merged across epochs. An epoch can inherit a FIX
+from other epochs on the same continuous arcs, even when its own `ratio_pass`
+is false. Each epoch still needs at least four independent resolved differences
+across four or more satellites and at most 5 cm of carrier residual spread
+within each resolved component.
 
 Both pipelines convert rover
 Doppler to range rate using each signal's wavelength and SNR-based noise.

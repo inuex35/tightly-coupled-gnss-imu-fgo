@@ -166,8 +166,26 @@ def test_fix_uses_resolved_component_spread():
     assert not fix[0] and rejected[0] and np.isclose(worst[0], .06)
     fix, _, _ = ils.validate_fix(rows, accepted, errors / 2, 1)
     assert fix[0]
-    fix, rejected, _ = ils.validate_fix(rows, accepted, errors / 2, 1, local_pass=np.array([False]))
-    assert not fix[0] and not rejected[0]
+
+
+def test_batch_fix_propagates_only_on_continuing_arcs():
+    import gtsam
+    from gnss_fgo import batch_preparation as bp
+
+    # Only the first epoch has enough cycles to propose integer constraints.
+    rows = np.zeros((23, bp.N_COLS))
+    rows[:, bp.EPOCH] = np.repeat([0, 1, 2], [13, 5, 5])
+    rows[:, bp.SAT] = np.r_[1:14, 1:6, 1:6]
+    rows[:, bp.ARC] = rows[:, bp.SAT] - 1
+    rows[-1, bp.ARC] = 13  # A slip starts a new arc on the same satellite.
+    values = gtsam.Values()
+    for i in range(14):
+        values.insert(ils.N(i), float(i))
+    accepted, _, passed, _ = ils.resolve(
+        ils.group_epochs(rows), values, {0: np.eye(13) * 1e-4}, workers=1)
+    assert passed == {0}
+    fix, _, _ = ils.validate_fix(rows, accepted, np.zeros(len(rows)), 3)
+    np.testing.assert_array_equal(fix, [True, True, False])
 
 
 def test_cache_version_and_empty_ar(tmp_path):

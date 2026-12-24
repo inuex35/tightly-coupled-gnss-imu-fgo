@@ -310,8 +310,7 @@ _FIX_MIN_SATS = 4
 
 
 def validate_fix(rows, accepted, cp_res, n_ep,
-                 fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS,
-                 *, local_pass=None):
+                 fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS):
     """Count independent resolved differences and bound their residual spread in meters."""
     uf = ArcUnion(accepted)
     n_res = np.zeros(n_ep, dtype=int)
@@ -340,7 +339,4 @@ def validate_fix(rows, accepted, cp_res, n_ep,
             worst[k] = max(worst[k], spread)
     sats = np.fromiter(map(len, sat_sets), dtype=int, count=n_ep)
     enough = (n_res >= fix_min_pairs) & (sats >= fix_min_sats)
-    # Other epochs can constrain this solution, but cannot grant a local FIX.
-    if local_pass is not None:
-        enough &= local_pass
     return enough & (worst <= fix_res), enough & (worst > fix_res), worst
