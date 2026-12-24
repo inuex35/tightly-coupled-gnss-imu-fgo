@@ -2,12 +2,11 @@
 
 import gtsam
 import numpy as np
-from gtsam import SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm, gnss
-InterSatRangeRate = gnss.InterSatRangeRate
-LeverArm = gnss.LeverArm
-RangeRate = gnss.RangeRate
-
+from gtsam import ClockElimination, SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm, gnss
+from gnss_fgo.factors import DopplerObservation, fill_sd_doppler
 from factor_check import check_factor_jacobians
+
+LeverArm = gnss.LeverArm
 
 SAT_POS_TARGET = np.array([15524471.18, -6304441.44, 20851474.88])
 SAT_POS_REF = np.array([-5824269.46, -22935011.27, -12195522.22])
@@ -24,17 +23,18 @@ OMEGA = np.array([0.2, -0.15, 0.4])
 ECEF_T_NAV = gtsam.Pose3(gtsam.Rot3.Ypr(0.4, -0.3, 0.7), RECEIVER_POS)
 
 
-def _obs(lam=LAMBDA_L1, dop=-1500., ref_dop=-1400., sigma=SIGMA,
-         pos=SAT_POS_TARGET, vel=SAT_VEL_TARGET, clocks=(1.2e-9, 0.8e-9)):
-    ref = RangeRate(SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS, clocks[1])
-    target = RangeRate(pos, vel, RECEIVER_POS, clocks[0])
-    return InterSatRangeRate(ref, target), lam * dop - LAMBDA_L1 * ref_dop, sigma
+ROWS = [
+    DopplerObservation(7, SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
+    DopplerObservation(2, SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
+    DopplerObservation(3, np.array([2e7, 1e7, 1.4e7]), np.array([1500., -900., 1100.]),
+                       -900., LAMBDA_L1, 42.),
+]
 
 
-def _factor(obs, arm=None):
-    factor = (SingleDifferenceDopplerFactor(0, None) if arm is None else
-              SingleDifferenceDopplerFactorArm(1, 0, arm, None))
-    factor.add(*obs)
+def _factor(arm=None, rows=ROWS, mode=ClockElimination.Projection, robust=None):
+    factor = (SingleDifferenceDopplerFactor(0, mode, robust) if arm is None else
+              SingleDifferenceDopplerFactorArm(1, 0, arm, mode, robust))
+    fill_sd_doppler(factor, rows, RECEIVER_POS, SIGMA)
     return factor
 
 
@@ -45,58 +45,45 @@ def _values(velocity, pose_key=1, vel_key=0):
     return values
 
 
-def test_error_at_rest():
-    factor = _factor(_obs())
-    values = _values(np.zeros(3))
-    r0 = factor.unwhitenedError(values)[0]
-    assert np.isclose(factor.error(values), 0.5 * (r0 / SIGMA) ** 2, atol=1e-9)
+def test_projected_range_rates_use_each_wavelength_and_snr():
+    values = _values([2., 3., 4.])
+    expected = SingleDifferenceDopplerFactor(0, ClockElimination.DoubleDifference, None)
+    expected.add(gnss.RangeRate(SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS, 0.), -500 * LAMBDA_L1, SIGMA)
+    expected.add(gnss.RangeRate(SAT_POS_TARGET, SAT_VEL_TARGET, RECEIVER_POS, 0.),
+                 350 * LAMBDA_L5, SIGMA * np.sqrt(10))
+    np.testing.assert_allclose(_factor(rows=ROWS[:2]).error(values), expected.error(values))
 
 
-def test_two_wavelength_offset_matches_formula():
-    values = _values(np.zeros(3))
-    dop = -1500.
-    l1, mixed = [_factor(_obs(lam, dop, -1100.)).unwhitenedError(values)[0]
-                 for lam in (LAMBDA_L1, LAMBDA_L5)]
-    assert np.isclose(mixed - l1, -(LAMBDA_L5 - LAMBDA_L1) * dop, atol=1e-9)
+def test_common_drift_cancels():
+    values = _values([2., 3., 4.])
+    shifted = [row._replace(hz=row.hz + 50 / row.wavelength) for row in ROWS]
+    np.testing.assert_allclose(_factor(rows=shifted).unwhitenedError(values),
+                               _factor().unwhitenedError(values), atol=1e-10)
 
 
 def test_sd_doppler_jacobians():
-    check_factor_jacobians(_factor(_obs(LAMBDA_L5)), _values([12.3, -4.5, 0.8]), atol=1e-6)
+    check_factor_jacobians(_factor(), _values([12.3, -4.5, 0.8]), atol=1e-6)
 
 
 def test_arm_reduces_without_rotation():
     values = _values([1.2, -0.5, 0.3])
     arm = LeverArm(LEVER, np.zeros(3))
-    assert np.isclose(_factor(_obs()).error(values), _factor(_obs(), arm).error(values), atol=1e-9)
+    assert np.isclose(_factor().error(values), _factor(arm).error(values), atol=1e-9)
 
 
 def test_arm_ecef_and_nav_jacobians():
     values = _values([5., -2., 0.5])
     for arm in (LeverArm(LEVER, OMEGA), LeverArm(LEVER, OMEGA, ECEF_T_NAV)):
-        check_factor_jacobians(_factor(_obs(LAMBDA_L5), arm), values, atol=1e-5)
+        check_factor_jacobians(_factor(arm), values, atol=1e-5)
 
 
-def _observations():
-    return [
-        _obs(clocks=(0., 0.)),
-        _obs(LAMBDA_L5, -900., sigma=np.hypot(0.06, 0.04), clocks=(0., 0.),
-             pos=np.array([2e7, 1e7, 1.4e7]), vel=np.array([1500., -900., 1100.])),
-    ]
-
-
-def test_batched_arm_matches_scalar_with_cauchy():
+def test_projection_matches_correlated_differences_with_cauchy():
+    values = _values([5., -2., 0.5])
     arm = LeverArm(LEVER, OMEGA, ECEF_T_NAV)
-    cauchy = gtsam.noiseModel.mEstimator.Cauchy.Create(2.385)
-    batched = SingleDifferenceDopplerFactorArm(1, 0, arm, cauchy)
-    indiv = gtsam.NonlinearFactorGraph()
-    for obs in _observations():
-        batched.add(*obs)
-        single = SingleDifferenceDopplerFactorArm(1, 0, arm, cauchy)
-        single.add(*obs)
-        indiv.add(single)
-    vals = _values([5., -2., 0.5])
-    assert np.isclose(batched.error(vals), indiv.error(vals), atol=1e-9)
-    assert batched.unwhitenedError(vals).shape == (2,)
+    robust = gtsam.noiseModel.mEstimator.Cauchy.Create(2.385)
+    projected = _factor(arm, robust=robust)
+    differenced = _factor(arm, mode=ClockElimination.DoubleDifference, robust=robust)
+    np.testing.assert_allclose(projected.error(values), differenced.error(values))
 
 
 def test_batch_graph_residuals_with_batched_sd_doppler():
@@ -106,27 +93,11 @@ def test_batch_graph_residuals_with_batched_sd_doppler():
     graph = gtsam.NonlinearFactorGraph()
     fac = SingleDifferenceDopplerFactorArm(
         X(0), V(0), LeverArm(LEVER, OMEGA, ECEF_T_NAV),
-        gtsam.noiseModel.mEstimator.GemanMcClure.Create(4.5))
-    for obs in _observations():
-        fac.add(*obs)
+        ClockElimination.Projection, gtsam.noiseModel.mEstimator.GemanMcClure.Create(4.5))
+    fill_sd_doppler(fac, ROWS, RECEIVER_POS, SIGMA)
     graph.add(fac)
     vals = _values([5., -2., 0.5], X(0), V(0))
-    pr, cp, dop = residuals(graph, vals, {"pr": [], "cp": [], "dop": [0], "dop_k": [0]})
+    pr, cp, dop = residuals(graph, vals, {"pr": [], "cp": [], "dop": [0]})
     assert pr.size == cp.size == 0
-    assert dop.shape == (2,)
+    assert dop.shape == (len(ROWS),)
     np.testing.assert_allclose(dop, fac.unwhitenedError(vals))
-
-
-def test_shared_doppler_uses_strongest_reference_and_each_wavelength():
-    from gnss_fgo.factors import DopplerObservation, fill_sd_doppler
-
-    rows = [
-        DopplerObservation(7, SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
-        DopplerObservation(2, SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
-    ]
-    factor = SingleDifferenceDopplerFactor(0, None)
-    assert fill_sd_doppler(factor, rows, RECEIVER_POS, SIGMA) == 2
-    expected = _factor(_obs(LAMBDA_L5, -350., 500., SIGMA * np.sqrt(11.), clocks=(0., 0.)))
-    values = gtsam.Values()
-    values.insert(0, np.array([2., 3., 4.]))
-    np.testing.assert_allclose(factor.error(values), expected.error(values), rtol=1e-12)

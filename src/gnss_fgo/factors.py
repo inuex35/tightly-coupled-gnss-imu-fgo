@@ -300,19 +300,10 @@ def sd_doppler_sat_sigma(sigma0: float, snr_dbhz: float) -> float:
 
 
 def fill_sd_doppler(factor, rows, receiver, sigma0):
-    """Add reference-minus-target range rates for one epoch and return the reference."""
-    sigmas = [sd_doppler_sat_sigma(sigma0, row.snr) for row in rows]
-    i_ref = int(np.argmin(sigmas))
-    ref = rows[i_ref]
-    ref_rate = gnss.RangeRate(ref.position, ref.velocity, receiver, 0.0)
-    for i, row in enumerate(rows):
-        if i == i_ref:
-            continue
+    """Convert each Doppler shift to range rate with its own wavelength."""
+    for row in rows:
         rate = gnss.RangeRate(row.position, row.velocity, receiver, 0.0)
-        measured = row.hz * row.wavelength - ref.hz * ref.wavelength
-        factor.add(gnss.InterSatRangeRate(ref_rate, rate), measured,
-                   float(np.hypot(sigmas[i_ref], sigmas[i])))
-    return ref.sat
+        factor.add(rate, -row.hz * row.wavelength, sd_doppler_sat_sigma(sigma0, row.snr))
 
 
 def _unbiased_gyro(tc, gyro_mean):
@@ -324,7 +315,7 @@ def _unbiased_gyro(tc, gyro_mean):
 
 def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
                            pred_ecef, gyro_mean, info):
-    """Add clock-free SD Doppler factors against the highest-SNR reference sat."""
+    """Project out the common receiver drift for this epoch."""
     sigma = float(tc.cfg.dop_sigma0)
 
     rows = _doppler_rows(tc, obs, obs_sd, rs, vs, sat, iu)
@@ -336,12 +327,11 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
     key_idx = int(key_idx)
     rr = np.asarray(pred_ecef, dtype=float)
     arm = gnss.LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
-    robust = _scalar_cauchy()
-    sd_dop = SingleDifferenceDopplerFactorArm(tc.Pose(key_idx), tc.Vel(key_idx), arm, robust)
-    ref = fill_sd_doppler(sd_dop, rows, rr, sigma)
+    sd_dop = SingleDifferenceDopplerFactorArm(
+        tc.Pose(key_idx), tc.Vel(key_idx), arm, ClockElimination.Projection, _scalar_cauchy())
+    fill_sd_doppler(sd_dop, rows, rr, sigma)
     graph.add(sd_dop)
-    info['doppler_sd_n'] = len(rows) - 1
-    info['doppler_sd_ref'] = ref
+    info['doppler_sd_n'] = len(rows)
 
 
 # ── Non-Holonomic Constraint (NHC) ────────────────────────────────────

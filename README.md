@@ -61,12 +61,10 @@ These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the
 This repository is Python-only. It uses upstream GTSAM factors directly.
 There is no local C++ extension or `_extra_factors` build step.
 
-GLONASS needs the satellite-difference Python bindings from
-[GTSAM #3034](https://github.com/borglab/gtsam/pull/3034).
-The `gtsam-develop` wheel `4.3.2.dev202612200429` predates those bindings.
-If PyPI still serves that version, [CI](.github/workflows/ci.yml) uses the
-[upstream Linux x86_64 wheel for Python 3.12](https://github.com/borglab/gtsam/actions/runs/51396602992)
-from December 23. See the CI workflow for the download command and SHA-256.
+Use a GTSAM build with satellite-difference bindings for GLONASS and
+`ClockElimination.Projection` support in both single-difference Doppler factors.
+The December 23 wheel only covers the GLONASS requirement. If the check
+below fails, install a compatible GTSAM build in the same environment.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
@@ -81,14 +79,15 @@ builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'  # or the downloaded wheel
+uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'
 uv pip install -e .
 ```
 
-Verify the GLONASS bindings in the active environment (use `pixi run python` with pixi):
+Verify the GLONASS and Doppler bindings in the active environment (use `pixi run python` with pixi):
 
 ```bash
 python -c "from gtsam import SatelliteDifferencePseudorangeFactor, SatelliteDifferencePseudorangeFactorArm, SatelliteDifferenceCarrierPhaseFactor, SatelliteDifferenceCarrierPhaseFactorArm"
+python -c "import gtsam as g; g.SingleDifferenceDopplerFactor(0, g.ClockElimination.Projection, None)"
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
@@ -122,8 +121,10 @@ channel corrections to separate code and phase IFB slopes per band with a
 arc covariances onto these cycles and merges consistent integer constraints
 across epochs. A batch FIX requires at least four independent differences
 and four satellites. The residual spread within each resolved component must
-be at most 5 cm. GLONASS ambiguities remain float. Doppler still uses explicit
-satellite differences in both pipelines.
+be at most 5 cm. GLONASS ambiguities remain float. Both pipelines convert rover
+Doppler to range rate using each signal's wavelength and SNR-based noise.
+GTSAM projects out the common receiver clock drift once per epoch.
+This requires neither a reference satellite nor base-station Doppler.
 
 
 Flat module layout under `src/gnss_fgo/`:
