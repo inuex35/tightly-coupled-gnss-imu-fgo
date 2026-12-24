@@ -58,9 +58,11 @@ These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the
 
 ## Quick start
 
-GLONASS processing requires a GTSAM Python build with `gnss.LinearBias` and
-per-satellite carrier wavelengths ([GTSAM PR #3048](https://github.com/borglab/gtsam/pull/3048)).
-If the installed wheel lacks these features, use a build containing the PR.
+GLONASS requires GTSAM satellite-difference factors with correction keys and
+per-satellite carrier wavelengths (see [GTSAM PR #3056](https://github.com/borglab/gtsam/pull/3056)).
+The GNSS frontend supplies wavelengths. Both estimators link channel corrections
+to separate code and phase IFB slopes per band (0.1 mm constraint sigma).
+GLONASS ambiguities remain float.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 

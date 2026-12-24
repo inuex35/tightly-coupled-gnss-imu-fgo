@@ -11,7 +11,6 @@ from gnss_fgo.slip import SatStateMap
 
 DifferencedCarrierPhase = gtsam.gnss.DifferencedCarrierPhase
 DifferencedPseudorange = gtsam.gnss.DifferencedPseudorange
-LinearBias = gtsam.gnss.LinearBias
 
 BASE = np.array([-3961905.0, 3348994.0, 3698212.0])
 SAT_REF_R = np.array([-15200000.0, 12000000.0, 18300000.0])
@@ -82,60 +81,40 @@ def test_glonass_ddcp_factor_jacobians():
     sat3_b = gtsam.Point3(-8000020.0, 20000020.0, 14000020.0)
     lam3 = 299792458.0 / (1602.0e6 + 3 * 0.5625e6)
 
-    v_pt_ifb = gtsam.Values()
-    v_pt_ifb.insert(1, np.array(BASE + np.array([310.0, -220.0, 4.0])))
-    v_pt_ifb.insert(2, 100.0)
-    v_pt_ifb.insert(3, 88.0)
-    v_pt_ifb.insert(4, 0.025)
-    v_pt_ifb.insert(5, 92.0)
-
-    v_pose_ifb = gtsam.Values()
-    v_pose_ifb.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
-                                     gtsam.Point3(310.0, -220.0, 4.0)))
-    v_pose_ifb.insert(2, 100.0)
-    v_pose_ifb.insert(3, 88.0)
-    v_pose_ifb.insert(4, 0.025)
-    v_pose_ifb.insert(5, 92.0)
-
-    cp_rows = [
-        (2, DifferencedCarrierPhase(LAM_REF, base_pt, sat_ref_b, sat_ref_r), -100.1, 0.007, 1.0),
-        (3, DifferencedCarrierPhase(LAM_TGT, base_pt, sat_tgt_b, sat_tgt_r), 49.9, 0.009, -4.0),
-        (5, DifferencedCarrierPhase(lam3, base_pt, sat3_b, sat3_r), 12.3, 0.008, 3.0),
+    rows = [
+        (2, LAM_REF, sat_ref_b, sat_ref_r, -100.1, 1),
+        (3, LAM_TGT, sat_tgt_b, sat_tgt_r, 49.9, -4),
+        (5, lam3, sat3_b, sat3_r, 12.3, 3),
     ]
-    pr_rows = [
-        (DifferencedPseudorange(base_pt, sat_ref_b, sat_ref_r), -100.1, 0.7, 1.0),
-        (DifferencedPseudorange(base_pt, sat_tgt_b, sat_tgt_r), 49.9, 0.9, -4.0),
-        (DifferencedPseudorange(base_pt, sat3_b, sat3_r), 12.3, 0.8, 3.0),
-    ]
+    offset = np.array([310., -220., 4.])
+    pose = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2), offset)
+    for arm, position in [(None, BASE + offset), (arm_ecef, ecef_T_nav.compose(pose)), (arm_nav, pose)]:
+        args = (1,) if arm is None else (1, arm)
+        for mode in (gtsam.ClockElimination.DoubleDifference, gtsam.ClockElimination.Projection):
+            code, phase = (factory(*args, mode) for factory in factors.projected_factories(True, arm))
+            values = gtsam.Values()
+            values.insert(1, position)
+            for arc, lam, sb, sr, meas, channel in rows:
+                key = factors.correction_key(4, channel)
+                values.insert(key, -channel * 0.025)
+                values.insert(arc, 100. - arc)
+                factors.add_code(code, base_pt, sb, sr, meas, 0.7, key)
+                factors.add_phase(phase, arc, lam, base_pt, sb, sr, meas, 0.007, key)
+            check_factor_jacobians(code, values, atol=2e-4)
+            check_factor_jacobians(phase, values, atol=1e-3)
 
-    for mode in (gtsam.ClockElimination.DoubleDifference, gtsam.ClockElimination.Projection):
-        f_cp = gtsam.DoubleDifferenceCarrierPhaseFactor(1, mode)
-        for ak, model, meas, sig, ch in cp_rows:
-            f_cp.add(ak, model, meas, sig, LinearBias(4, ch))
-        check_factor_jacobians(f_cp, v_pt_ifb, atol=1e-3)
 
-        for arm in (arm_ecef, arm_nav):
-            f_cp_arm = gtsam.DoubleDifferenceCarrierPhaseFactorArm(1, arm, mode)
-            for ak, model, meas, sig, ch in cp_rows:
-                f_cp_arm.add(ak, model, meas, sig, LinearBias(4, ch))
-            check_factor_jacobians(f_cp_arm, v_pose_ifb, atol=1e-3)
-
-        f_pr = gtsam.DoubleDifferencePseudorangeFactor(1, mode)
-        for model, meas, sig, ch in pr_rows:
-            f_pr.add(model, meas, sig, LinearBias(4, ch))
-        v_pr = gtsam.Values()
-        v_pr.insert(1, v_pt_ifb.atPoint3(1))
-        v_pr.insert(4, 0.35)
-        check_factor_jacobians(f_pr, v_pr, atol=2e-4)
-
-        for arm in (arm_ecef, arm_nav):
-            f_pr_arm = gtsam.DoubleDifferencePseudorangeFactorArm(1, arm, mode)
-            for model, meas, sig, ch in pr_rows:
-                f_pr_arm.add(model, meas, sig, LinearBias(4, ch))
-            v_pr_pose = gtsam.Values()
-            v_pr_pose.insert(1, v_pose_ifb.atPose3(1))
-            v_pr_pose.insert(4, 0.35)
-            check_factor_jacobians(f_pr_arm, v_pr_pose, atol=2e-4)
+def test_channel_correction_is_shared_and_tracks_slope():
+    graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
+    slope = gtsam.symbol("g", 1 << 20)
+    values.insert(slope, 0.025)
+    for channel in (-7, 0, 6, -7):
+        key = factors.add_correction(graph, values, slope, channel)
+        assert values.atDouble(key) == -channel * 0.025
+    assert graph.size() == 3
+    assert graph.error(values) < 1e-20
+    values.update(slope, 0.026)
+    np.testing.assert_allclose(graph.error(values), 0.5 * (7**2 + 6**2) * 10**2)
 
 
 def test_batch_projection_matches_two_satellite_dd():
@@ -162,10 +141,11 @@ def test_batch_projection_matches_two_satellite_dd():
         (3, -4, LAM_TGT, SAT_TGT_B, SAT_TGT_R, 5., 17.),
     ]:
         values.insert(bg.GLO_N(arc), 100. - arc)
-        code.add(DifferencedPseudorange(BASE, sb, sr), pr, cfg.sig_pr * 2,
-                 LinearBias(bg.GLO_CODE_IFB(0), channel))
+        values.insert(factors.correction_key(bg.GLO_CODE_IFB(0), channel), -channel * 0.35)
+        values.insert(factors.correction_key(bg.GLO_IFB(0), channel), -channel * 0.025)
+        code.add(DifferencedPseudorange(BASE, sb, sr), pr - channel * 0.35, cfg.sig_pr * 2)
         phase.add(bg.GLO_N(arc), DifferencedCarrierPhase(lam, BASE, sb, sr),
-                  cp, cfg.sig_cp * 2, LinearBias(bg.GLO_IFB(0), channel))
+                  cp - channel * 0.025, cfg.sig_cp * 2)
     for i, expected in enumerate((code, phase)):
         np.testing.assert_allclose(graph.at(i).error(values), expected.error(values), rtol=1e-10)
 

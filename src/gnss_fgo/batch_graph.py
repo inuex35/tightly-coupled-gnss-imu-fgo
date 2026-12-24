@@ -8,10 +8,6 @@ from cssrlib.gnss import uGNSS
 from gtsam.symbol_shorthand import B, N, V, X
 from gtsam import (
     ClockElimination,
-    DoubleDifferenceCarrierPhaseFactor,
-    DoubleDifferenceCarrierPhaseFactorArm,
-    DoubleDifferencePseudorangeFactor,
-    DoubleDifferencePseudorangeFactorArm,
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
     gnss,
@@ -21,7 +17,10 @@ from .batch_preparation import (
     ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SAT, D_SATPOS, D_SATVEL,
     D_SNR, EPOCH, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
 )
-from .factors import DopplerObservation, add_code, add_phase, fill_sd_doppler
+from .factors import (
+    DopplerObservation, add_code, add_correction, add_phase, correction_key,
+    fill_sd_doppler, projected_factories,
+)
 from .utils import (
     HUBER_K, enu_frame,
     integrate_imu_segment, make_imu_params,
@@ -74,24 +73,23 @@ def add_ambiguities(graph, init, rows, sig_amb):
         glo = r[SYSTEM] == uGNSS.GLO
         if glo:
             prior(GLO_CODE_IFB(r[FREQ]), 0., 2.)
+            add_correction(graph, init, GLO_CODE_IFB(r[FREQ]), r[CHANNEL])
         if r[ARC] >= 0:
             if glo:
                 prior(GLO_IFB(r[FREQ]), 0., 0.5)
+                add_correction(graph, init, GLO_IFB(r[FREQ]), r[CHANNEL])
             key = (GLO_N if glo else N)(int(r[ARC]))
             prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
 
 
 def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, idx=None):
     """Eliminate a shared clock independently for code and phase in each band."""
-    factories = ((DoubleDifferencePseudorangeFactor, DoubleDifferenceCarrierPhaseFactor)
-                 if arm is None else
-                 (DoubleDifferencePseudorangeFactorArm, DoubleDifferenceCarrierPhaseFactorArm))
     for group in observation_groups(rows):
         k, system, freq = map(int, group[0, :3])
         glo = system == uGNSS.GLO
         keys = (X(k),) if arm is None else (X(k), arm)
         args = (*keys, ClockElimination.Projection, robust)
-        for phase, factory in enumerate(factories):
+        for phase, factory in enumerate(projected_factories(glo, arm)):
             obs = group[group[:, ARC] >= 0] if phase else group
             if len(obs) < 2:
                 continue
@@ -101,7 +99,7 @@ def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, idx=None
                 points = (base, r[SAT_BASE], r[SAT_ROVER])
                 bias = None
                 if glo:
-                    bias = (GLO_IFB(freq) if phase else GLO_CODE_IFB(freq), float(r[CHANNEL]))
+                    bias = correction_key(GLO_IFB(freq) if phase else GLO_CODE_IFB(freq), float(r[CHANNEL]))
                 if phase:
                     key = (GLO_N if glo else N)(int(r[ARC]))
                     add_phase(factor, key, r[LAM], *points, r[PHASE], sigma, bias)

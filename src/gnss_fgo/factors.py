@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import gtsam
 import numpy as np
-from cssrlib.gnss import SAT_SYS_ARR, sat2prn, uGNSS
+from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS
 
 from gtsam import (
     ClockElimination,
@@ -162,19 +162,52 @@ class _DdGraphCtx:
         return key
 
 
-def add_code(factor, base, sat_base, sat_rover, measured, sigma, bias=None):
-    model = gnss.DifferencedPseudorange(base, sat_base, sat_rover)
-    factor.add(model, measured, sigma, *_bias_args(bias))
+def projected_factories(glo, arm):
+    """Select code and phase factors for point or lever-arm measurements."""
+    if glo:
+        if arm is None:
+            return gtsam.SatelliteDifferencePseudorangeFactor, gtsam.SatelliteDifferenceCarrierPhaseFactor
+        return gtsam.SatelliteDifferencePseudorangeFactorArm, gtsam.SatelliteDifferenceCarrierPhaseFactorArm
+    if arm is None:
+        return gtsam.DoubleDifferencePseudorangeFactor, gtsam.DoubleDifferenceCarrierPhaseFactor
+    return DoubleDifferencePseudorangeFactorArm, DoubleDifferenceCarrierPhaseFactorArm
 
 
-def add_phase(factor, key, wavelength, base, sat_base, sat_rover, measured, sigma, bias=None):
-    model = gnss.DifferencedCarrierPhase(wavelength, base, sat_base, sat_rover)
-    factor.add(key, model, measured, sigma, *_bias_args(bias))
+def correction_key(slope, channel):
+    """Keep the slope's c/g symbol and reserve its low 34 bits for band and generation."""
+    return slope + ((int(channel) + 12) << 34)
 
 
-def _bias_args(bias):
-    """Optional (IFB key, channel coefficient) for GTSAM PR #3048."""
-    return () if bias is None else (gnss.LinearBias(*bias),)
+def add_correction(graph, values, slope, channel):
+    """Share one correction per FDMA channel. The factor subtracts it, so c + k*b = 0."""
+    key = correction_key(slope, channel)
+    if not values.exists(key):
+        values.insert(key, float(-channel * values.atDouble(slope)))
+        origin = gtsam.Values()
+        origin.insert(key, 0.)
+        origin.insert(slope, 0.)
+        noise = gtsam.noiseModel.Isotropic.Sigma(1, 1e-4)  # metres
+        relation = gtsam.JacobianFactor(
+            key, np.ones((1, 1)), slope, np.array([[float(channel)]]), np.zeros(1), noise)
+        graph.add(gtsam.LinearContainerFactor(relation, origin))
+    return key
+
+
+def add_code(factor, base, sat_base, sat_rover, measured, sigma, correction=None):
+    if correction is None:
+        factor.add(gnss.DifferencedPseudorange(base, sat_base, sat_rover), measured, sigma)
+    else:
+        # Restore the known base range (including Earth rotation) to the receiver SD.
+        factor.add(correction, gnss.Pseudorange(sat_rover), measured + geodist(sat_base, base)[0], sigma)
+
+
+def add_phase(factor, key, wavelength, base, sat_base, sat_rover, measured, sigma, correction=None):
+    if correction is None:
+        model = gnss.DifferencedCarrierPhase(wavelength, base, sat_base, sat_rover)
+        factor.add(key, model, measured, sigma)
+    else:
+        model = gnss.CarrierPhase(wavelength, sat_rover)
+        factor.add(correction, key, model, measured + geodist(sat_base, base)[0], sigma)
 
 
 def _scalar_cauchy():
@@ -224,16 +257,17 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         if len(codes) < 2:
             continue
         is_glo = system == uGNSS.GLO
-        pf = DoubleDifferencePseudorangeFactorArm(*args)
+        code_factor, phase_factor = projected_factories(is_glo, arm)
+        pf = code_factor(*args)
         for s, points, code, snr in codes:
-            bias = (ctx.ifb_key("c", f), float(glo_ch.get(s, 0))) if is_glo else None
+            bias = add_correction(graph, values, ctx.ifb_key("c", f), glo_ch.get(s, 0)) if is_glo else None
             add_code(pf, *points, code[0] - code[1], sd_obs_sigma(tc, True, *snr, dt_s), bias)
         graph.add(pf)
         n_dd += len(codes) - 1
 
         if len(phases) < 2:
             continue
-        cf = DoubleDifferenceCarrierPhaseFactorArm(*args)
+        cf = phase_factor(*args)
         metadata = []
         for s, points, code, snr, phase, lam in phases:
             ctx.visible_sat_freqs.add((s, f))
@@ -241,7 +275,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
             init_dd_ambiguity_priors(tc, graph, values, ctx.new_amb, existing_estimate,
                                      f, lam, [(s, key, *phase, *code)], ctx.seeded_sat_freqs)
             sigma = sd_obs_sigma(tc, False, *snr, dt_s)
-            bias = (ctx.ifb_key("g", f), float(glo_ch.get(s, 0))) if is_glo else None
+            bias = add_correction(graph, values, ctx.ifb_key("g", f), glo_ch.get(s, 0)) if is_glo else None
             add_phase(cf, key, lam, *points, phase[0] - phase[1], sigma, bias)
             metadata.append((s, sigma))
         graph.add(cf)
