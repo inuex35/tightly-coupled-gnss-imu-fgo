@@ -1,6 +1,7 @@
 """ImuGnssTc — single-phase IMU/GNSS tightly-coupled FGO runner & epoch flow."""
 
 import logging
+from types import SimpleNamespace
 
 import gtsam
 import numpy as np
@@ -167,13 +168,12 @@ def _setup_epoch0(tc, obs, graph, values):
     return gtsam.NavState(pose0, np.zeros(3))
 
 
-def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
-                 obs_sd, ir_map, info):
+def run_tc_epoch(tc, obs, obsb, dd, info):
     """Single-phase IMU/GNSS TC epoch flow."""
     graph = gtsam.NonlinearFactorGraph()
     values = gtsam.Values()
     if tc.isam2 is None:
-        if len(sat) < 4:
+        if len(dd.sat) < 4:
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
         key_idx = 0
         info['tc_epoch'] = 0
@@ -223,21 +223,18 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
             gtsam.noiseModel.Isotropic.Sigma(2, rw)))
 
     # 2. Cycle-slip detection & predicted antenna ECEF
-    info['nsat'] = len(sat)
-    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu)
+    info['nsat'] = len(dd.sat)
+    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.obs_sd, dd.sat, dd.iu)
     pred_ecef = tc._antenna_ecef(pred_nav.pose())
 
     # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
     n_dd, active, cp_factors = _tc_factors.build_dd_factors(
-        tc, graph, values, obs, obsb, obs_sd,
-        rs, rsb, sat, iu, ir_map,
-        tc.Pose(key_idx), tc.lever_arm,
-        existing_estimate=estimate)
+        tc, graph, values, obs, obsb, dd, tc.Pose(key_idx), estimate)
     info['n_dd'] = n_dd
-    _tc_factors.add_sd_doppler_factors(
-        tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
-        pred_ecef, gyro_mean, info)
-    if _tc_factors.add_nhc_factor(tc, graph, key_idx, gyro_mean=gyro_mean):
+    omega = _tc_factors.unbiased_gyro(tc, gyro_mean)
+    _tc_factors.add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info)
+    if tc.nhc is not None:
+        graph.add(tc.nhc(tc.Pose(key_idx), tc.Vel(key_idx), tc.Mount(key_idx), omega))
         info['nhc'] = True
 
     # 4. Fixed-lag smoother update
@@ -254,7 +251,7 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     tc.nav.x[0:3] = float_antenna_ecef
     for sf in flagged:
         active.pop(sf, None)
-    n_fixed, fixed_pos = _tc_ar.run_ar(tc, sat, el, active, tc.Pose(key_idx))
+    n_fixed, fixed_pos = _tc_ar.run_ar(tc, dd.sat, dd.el, active, tc.Pose(key_idx))
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)
@@ -310,9 +307,7 @@ class ImuGnssTc:
         self.isam2 = None
         self.imu_params = None
         self.tc_bias = None
-        self._nhc_lever = np.array(
-            [float(x) for x in self.cfg.nhc_lever.split(',')], dtype=float)
-
+        self.nhc = _tc_factors.nhc_factory(self.cfg)
         self._last_obs_t = None
         self._epoch_dt = 0.2
 
@@ -330,32 +325,22 @@ class ImuGnssTc:
         body = self.R_enu2ecef @ pose.translation() + self.base_ecef
         return body + self.ecef_T_nav.compose(pose).rotation().matrix() @ self.lever_arm
 
-    def _prepare_dd_measurements(self, obs, obsb):
-        if self.isam2 is None:
-            self.nav.t = obs.t
-        prep = None
-        if obsb is not None:
-            prep = self.engine.prepare_double_difference_measurements(
-                obs, obsb, pos_pred=self.nav.x[0:3].copy(),
-                dd_only=True, compute_zdres=False)
-        if prep is not None and len(prep['iu']) >= 4:
-            return (prep['rs'], prep['vs'], prep['rsb'], prep['sat'],
-                    prep['el'], prep['iu'], prep['obs_sd'],
-                    {s: i for i, s in enumerate(obsb.sat)})
-        return (None, None, None, np.empty(0, dtype=int),
-                np.empty(0, dtype=float), np.empty(0, dtype=int), None, {})
-
     def process(self, obs, obsb=None, rs=None, vs=None, rsb=None,
                 sat=None, el=None, iu=None, obs_sd=None, ir_map=None):
         self._update_epoch_dt(obs)
-        if rs is None:
-            rs, vs, rsb, sat, el, iu, obs_sd, ir_map = (
-                self._prepare_dd_measurements(obs, obsb))
+        if rs is not None:
+            # Preserve the public precomputed-input path with aligned base rows.
+            ir = [(ir_map or {}).get(s) for s in sat]
+            dd = SimpleNamespace(rs=rs, vs=vs, rsb=rsb, sat=sat, el=el, iu=iu, ir=ir, obs_sd=obs_sd)
+        else:
+            if self.isam2 is None:
+                self.nav.t = obs.t
+            dd = self.engine.prepare_double_difference_measurements(
+                obs, obsb, pos_pred=self.nav.x[:3].copy()) if obsb is not None else None
+            if dd is None or len(dd.iu) < 4:
+                dd = SimpleNamespace(sat=(), iu=(), el=(), obs_sd=None)
 
-        info = {'tc_epoch': self.smoother_node_idx}
-        res = run_tc_epoch(
-            self, obs, obsb, rs, vs, rsb, sat, el, iu, obs_sd, ir_map,
-            info)
+        res = run_tc_epoch(self, obs, obsb, dd, {'tc_epoch': self.smoother_node_idx})
         self.epoch += 1
         self.nav.t = obs.t
         return res

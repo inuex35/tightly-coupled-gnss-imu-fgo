@@ -39,13 +39,13 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7), L=np.full((n, 1), 1e8), S=np.full((n, 1), 45.0))
     obs_sd = types.SimpleNamespace(P=np.ones((n, 1)), L=np.ones((n, 1)), sig={uGNSS.GLO: {uTYP.L: sig}})
     rs, vs = np.tile([2e7, 0.0, 0.0], (n, 1)), np.tile([0.0, 3e3, 0.0], (n, 1))
-    iu, ir_map = list(range(n)), {int(s): i for i, s in enumerate(sats)}
+    dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, sat=sats, iu=range(n), ir=range(n), obs_sd=obs_sd)
+    tc.lever_arm = np.zeros(3)
 
     graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
     n_dd, active, _ = factors.build_dd_factors(
-        tc, graph, values, obs, obsb, obs_sd,
-        rs, rs, sats, iu, ir_map,
-        gtsam.symbol('x', 0), gtsam.Point3(0.0, 0.0, 0.0))
+        tc, graph, values, obs, obsb, dd,
+        gtsam.symbol('x', 0))
     assert n_dd == 4
     assert not active
     assert all(values.exists(tc.N(s, 0)) for s in sats)
@@ -55,15 +55,14 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     # Missing phase on the highest satellite must not suppress the other pair.
     obs_sd.L[0, 0] = 0.
     n_dd, active, _ = factors.build_dd_factors(
-        tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, obs_sd,
-        rs, rs, sats, iu, ir_map,
-        gtsam.symbol('x', 1), np.zeros(3), existing_estimate=values)
+        tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd,
+        gtsam.symbol('x', 1), existing_estimate=values)
     assert n_dd == 3
     assert set(active) == {(int(s), 0) for s in sats[1:]}
 
-    tc.Pose, tc.Vel, tc.lever_arm = gtsam.symbol_shorthand.X, gtsam.symbol_shorthand.V, np.zeros(3)
+    tc.Pose, tc.Vel = gtsam.symbol_shorthand.X, gtsam.symbol_shorthand.V
     graph = gtsam.NonlinearFactorGraph()
-    factors.add_sd_doppler_factors(tc, graph, 0, obs, obs_sd, rs, vs, sats, iu, np.zeros(3), None, {})
+    factors.add_sd_doppler_factors(tc, graph, 0, obs, dd, np.zeros(3), np.zeros(3), {})
     batch_dop = []
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
     batch = gtsam.SingleDifferenceDopplerFactor(0, gtsam.ClockElimination.Projection)

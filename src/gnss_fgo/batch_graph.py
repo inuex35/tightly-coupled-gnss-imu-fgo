@@ -19,7 +19,7 @@ from .batch_preparation import (
 )
 from .factors import (
     add_code, add_correction, add_phase, correction_key,
-    fill_sd_doppler, projected_factories,
+    fill_sd_doppler, nhc_factory, projected_factories,
 )
 from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
@@ -176,9 +176,6 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     params = cfg.tc.imu_params()
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
-    nhc_noise = gtsam.noiseModel.Diagonal.Sigmas(
-        np.array([cfg.tc.nhc_sigma_lat, cfg.tc.nhc_sigma_vert]))
-
     cut = imu_cut(t_imu, tow)
     omega = np.zeros((n_ep, 3))
     if cut[0]:
@@ -198,9 +195,10 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     init.insert(MOUNT, np.zeros(2))
     graph.add(gtsam.PriorFactorPoint2(
         MOUNT, np.zeros(2), gtsam.noiseModel.Isotropic.Sigma(2, 0.1)))
-    for k in range(n_ep):
-        graph.add(gtsam.NhcFactorCalib(X(k), V(k), MOUNT, omega[k], np.zeros(3),
-                                 nhc_noise))
+    nhc = nhc_factory(cfg.tc)
+    if nhc is not None:
+        for k in range(n_ep):
+            graph.add(nhc(X(k), V(k), MOUNT, omega[k]))
 
     graph.add(gtsam.PriorFactorPose3(X(0), poses[0], gtsam.noiseModel.Diagonal.Sigmas(
         np.array([0.05, 0.05, 0.5, 1.0, 1.0, 1.0]))))

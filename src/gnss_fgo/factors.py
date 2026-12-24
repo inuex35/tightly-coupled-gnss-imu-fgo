@@ -183,26 +183,25 @@ def _scalar_cauchy():
         CAUCHY_K, gtsam.noiseModel.mEstimator.Base.ReweightScheme.Scalar)
 
 
-def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
-                     rs, rsb, sat, iu, ir_map,
-                     key_pose, lever, existing_estimate=None):
+def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estimate=None):
     """Project out one clock per constellation, frequency and observation type."""
-    if not len(sat) or obsb is None or obs_sd is None:
+    if obsb is None or dd.obs_sd is None:
         return 0, {}, []
+    obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
-    arm = gnss.LeverArm(lever, tc.ecef_T_nav)
+    arm = gnss.LeverArm(tc.lever_arm, tc.ecef_T_nav)
     args = (key_pose, arm, ClockElimination.Projection, _scalar_cauchy())
     glo_ch = tc.nav.glo_ch or {}
     dt_s = float(tc._epoch_dt)
     groups = {}
-    for i, satellite in enumerate(sat):
+    for i, satellite in enumerate(dd.sat):
         s = int(satellite)
         system = SAT_SYS_ARR[s]
-        if system not in obs_sd.sig or s not in ir_map or (system == uGNSS.BDS and _is_bds_geo(s)):
+        if system not in obs_sd.sig or dd.ir[i] is None or (system == uGNSS.BDS and _is_bds_geo(s)):
             continue
-        rover, base = iu[i], ir_map[s]
+        rover, base = dd.iu[i], dd.ir[i]
         wavelengths = get_wavelengths(obs_sd, s, glo_ch=glo_ch)
-        points = (tc.base_pt, rsb[base, :3], rs[rover, :3])
+        points = (tc.base_pt, dd.rsb[base, :3], dd.rs[rover, :3])
         for f, code, phase, lam, snr in sd_observations(obs, obsb, rover, base, wavelengths, tc.nav.nf):
             if obs_sd.P[i, f] == 0:
                 continue
@@ -265,27 +264,26 @@ def fill_sd_doppler(factor, rows, receiver, sigma0):
         factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
 
 
-def _unbiased_gyro(tc, gyro_mean):
+def unbiased_gyro(tc, gyro_mean):
     if gyro_mean is None:
         return np.zeros(3)
     bias_gyro = tc.tc_bias.gyroscope() if tc.tc_bias is not None else np.zeros(3)
     return np.asarray(gyro_mean, dtype=float) - bias_gyro
 
 
-def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
-                           pred_ecef, gyro_mean, info):
+def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
     """Project out the common receiver drift for this epoch."""
-    if obs_sd is None:
+    if dd.obs_sd is None:
         return
     rows = []
-    for s, i in zip(sat, iu):
-        signal = doppler_signal(obs, obs_sd, i, int(s), tc.nav.glo_ch, tc.nav.nf)
+    for s, i in zip(dd.sat, dd.iu):
+        signal = doppler_signal(obs, dd.obs_sd, i, int(s), tc.nav.glo_ch, tc.nav.nf)
         if signal is not None:
-            rows.append((rs[i, :3], vs[i, :3], *signal))
+            rows.append((dd.rs[i, :3], dd.vs[i, :3], *signal))
     if len(rows) < 2:
         return
 
-    arm = gnss.LeverArm(tc.lever_arm, _unbiased_gyro(tc, gyro_mean), tc.ecef_T_nav)
+    arm = gnss.LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
     sd_dop = SingleDifferenceDopplerFactorArm(
         tc.Pose(key_idx), tc.Vel(key_idx), arm, ClockElimination.Projection, _scalar_cauchy())
     fill_sd_doppler(sd_dop, rows, pred_ecef, tc.cfg.dop_sigma0)
@@ -295,16 +293,13 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
 
 # ── Non-Holonomic Constraint (NHC) ────────────────────────────────────
 
-def add_nhc_factor(tc, graph, key_idx, gyro_mean=None):
-    """Non-Holonomic Constraint at rear-axle pivot in the FLU body frame."""
-    sig_lat = float(tc.cfg.nhc_sigma_lat)
-    sig_vert = float(tc.cfg.nhc_sigma_vert)
-    if sig_lat <= 0 or sig_vert <= 0:
-        return False
-    omega = _unbiased_gyro(tc, gyro_mean)
-    noise = gtsam.noiseModel.Diagonal.Sigmas(
-        np.array([sig_lat, sig_vert]))
-    graph.add(gtsam.NhcFactorCalib(
-        tc.Pose(key_idx), tc.Vel(key_idx), tc.Mount(key_idx), omega,
-        tc._nhc_lever, noise))
-    return True
+def nhc_factory(cfg):
+    """Build rear-axle constraints in the FLU body frame, or disable both axes."""
+    sigmas = np.array([cfg.nhc_sigma_lat, cfg.nhc_sigma_vert], dtype=float)
+    if np.any(sigmas <= 0):
+        return None
+    lever = np.array(cfg.nhc_lever.split(','), dtype=float)
+    if lever.shape != (3,) or not np.isfinite(lever).all():
+        raise ValueError("NHC_LEVER requires three finite FLU coordinates in meters")
+    noise = gtsam.noiseModel.Diagonal.Sigmas(sigmas)
+    return lambda pose, vel, mount, omega: gtsam.NhcFactorCalib(pose, vel, mount, omega, lever, noise)
