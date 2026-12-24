@@ -17,7 +17,10 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install dependencies
-        run: pip install pytest pyflakes -e .
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libeigen3-dev ninja-build
+          pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
         run: python -m pyflakes src/gnss_fgo/ tests/ examples/
       - uses: actions/cache@v4
