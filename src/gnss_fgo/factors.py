@@ -6,13 +6,7 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS
 
-from gtsam import (
-    ClockElimination,
-    DoubleDifferenceCarrierPhaseFactorArm,
-    DoubleDifferencePseudorangeFactorArm,
-    SingleDifferenceDopplerFactorArm,
-    gnss,
-)
+from gtsam import ClockElimination, gnss
 
 from .utils import CAUCHY_K, get_wavelengths
 
@@ -111,6 +105,9 @@ class _DdGraphCtx:
         self.new_amb[slot] = key
         return key
 
+    def correction(self, symbol, freq, channel):
+        return add_correction(self.graph, self.values, self.ifb_key(symbol, freq), channel)
+
     def ifb_key(self, symbol, freq):
         """Advance each GLONASS bias at most once per epoch."""
         slot = (symbol, int(freq))
@@ -131,7 +128,7 @@ class _DdGraphCtx:
         return key
 
 
-def projected_factories(glo, arm):
+def _projected_factories(glo, arm):
     """Select code and phase factors for point or lever-arm measurements."""
     if glo:
         if arm is None:
@@ -139,7 +136,17 @@ def projected_factories(glo, arm):
         return gtsam.SatelliteDifferencePseudorangeFactorArm, gtsam.SatelliteDifferenceCarrierPhaseFactorArm
     if arm is None:
         return gtsam.DoubleDifferencePseudorangeFactor, gtsam.DoubleDifferenceCarrierPhaseFactor
-    return DoubleDifferencePseudorangeFactorArm, DoubleDifferenceCarrierPhaseFactorArm
+    return gtsam.DoubleDifferencePseudorangeFactorArm, gtsam.DoubleDifferenceCarrierPhaseFactorArm
+
+
+def projected_band(key, arm, glo, robust, codes, phases):
+    """Create a separate clock projection for each usable observation type."""
+    keys = (key,) if arm is None else (key, arm)
+    code, phase = _projected_factories(glo, arm)
+    if len(codes) >= 2:
+        yield False, code(*keys, ClockElimination.Projection, robust), codes
+    if len(phases) >= 2:
+        yield True, phase(*keys, ClockElimination.Projection, robust), phases
 
 
 def correction_key(slope, channel):
@@ -191,7 +198,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
     obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
     arm = gnss.LeverArm(tc.lever_arm, tc.ecef_T_nav)
-    args = (key_pose, arm, ClockElimination.Projection, _scalar_cauchy())
+    robust = _scalar_cauchy()
     glo_ch = tc.nav.glo_ch or {}
     dt_s = float(tc._epoch_dt)
     groups = {}
@@ -207,37 +214,30 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
             if obs_sd.P[i, f] == 0:
                 continue
             codes, phases = groups.setdefault((system, f), ([], []))
-            codes.append((s, points, code, snr))
+            row = (s, points, code, snr, phase, lam)
+            codes.append(row)
             if phase is not None and obs_sd.L[i, f] != 0:
-                phases.append((s, points, code, snr, phase, lam))
+                phases.append(row)
 
     n_dd = 0
     for (system, f), (codes, phases) in sorted(groups.items()):
-        if len(codes) < 2:
-            continue
-        is_glo = system == uGNSS.GLO
-        code_factor, phase_factor = projected_factories(is_glo, arm)
-        pf = code_factor(*args)
-        for s, points, code, snr in codes:
-            bias = add_correction(graph, values, ctx.ifb_key("c", f), glo_ch.get(s, 0)) if is_glo else None
-            add_code(pf, *points, code, sd_obs_sigma(tc, True, *snr, dt_s), bias)
-        graph.add(pf)
-        n_dd += len(codes) - 1
-
-        if len(phases) < 2:
-            continue
-        cf = phase_factor(*args)
-        metadata = []
-        for s, points, code, snr, phase_sd, lam in phases:
-            key = ctx.ambiguity_key(s, f, lam, phase_sd, code)
-            sigma = sd_obs_sigma(tc, False, *snr, dt_s)
-            bias = add_correction(graph, values, ctx.ifb_key("g", f), glo_ch.get(s, 0)) if is_glo else None
-            add_phase(cf, key, lam, *points, phase_sd, sigma, bias)
-            metadata.append((s, sigma))
-        graph.add(cf)
-        n_dd += len(phases) - 1
-        if not is_glo and len(phases) >= 3:
-            ctx.cp_factors.append((cf, f, lam, metadata))
+        glo = system == uGNSS.GLO
+        for is_phase, factor, rows in projected_band(key_pose, arm, glo, robust, codes, phases):
+            metadata = []
+            for s, points, code, snr, phase, lam in rows:
+                sigma = sd_obs_sigma(tc, not is_phase, *snr, dt_s)
+                if is_phase:
+                    key = ctx.ambiguity_key(s, f, lam, phase, code)
+                    bias = ctx.correction("g", f, glo_ch.get(s, 0)) if glo else None
+                    add_phase(factor, key, lam, *points, phase, sigma, bias)
+                    metadata.append((s, sigma))
+                else:
+                    bias = ctx.correction("c", f, glo_ch.get(s, 0)) if glo else None
+                    add_code(factor, *points, code, sigma, bias)
+            graph.add(factor)
+            n_dd += len(rows) - 1
+            if is_phase and not glo and len(rows) >= 3:
+                ctx.cp_factors.append((factor, f, lam, metadata))
     for (s, f), k in ctx.new_amb.items():
         tc._sat_states.get(s, f).amb_key = k
     active = {sf: key for sf, key in ctx.new_amb.items() if sf not in ctx.seeded_sat_freqs}
@@ -258,11 +258,17 @@ def doppler_signal(obs, signals, i, sat, glo_ch, nf):
     return None
 
 
-def fill_sd_doppler(factor, rows, receiver, sigma0):
-    """Convert each Doppler shift to range rate with its own wavelength."""
+def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *, pose_key=None, arm=None):
+    """Project receiver drift after converting each satellite's Doppler shift to m/s."""
+    args = (ClockElimination.Projection, robust)
+    if arm is None:
+        factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, *args)
+    else:
+        factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, *args)
     for position, velocity, hz, wavelength, snr in rows:
         model = gnss.RangeRate(position, velocity, receiver, 0.0)
         factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
+    return factor
 
 
 def unbiased_gyro(tc, gyro_mean):
@@ -285,10 +291,8 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
         return
 
     arm = gnss.LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
-    sd_dop = SingleDifferenceDopplerFactorArm(
-        tc.Pose(key_idx), tc.Vel(key_idx), arm, ClockElimination.Projection, _scalar_cauchy())
-    fill_sd_doppler(sd_dop, rows, pred_ecef, tc.cfg.dop_sigma0)
-    graph.add(sd_dop)
+    graph.add(doppler_factor(tc.Vel(key_idx), rows, pred_ecef, tc.cfg.dop_sigma0,
+                             _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm))
     info['doppler_sd_n'] = len(rows)
 
 

@@ -150,79 +150,80 @@ def _setup_epoch0(tc, obs, graph, values):
     return pose0
 
 
-def run_tc_epoch(tc, obs, obsb, dd, info):
-    """Single-phase IMU/GNSS TC epoch flow."""
-    graph = gtsam.NonlinearFactorGraph()
-    values = gtsam.Values()
+def _predict_epoch(tc, obs, dd, graph, values, info):
+    """Seed the current state and motion factors, or skip an unusable epoch."""
     if tc.isam2 is None:
         if len(dd.sat) < 4:
-            return np.array(tc.nav.x[0:3]), 'FLT', 0, info
-        key_idx = info['tc_epoch'] = 0
-        tc.smoother_node_idx = key_idx
-        pred_pose = _setup_epoch0(tc, obs, graph, values)
-        gyro_mean, estimate = None, None
-    else:
-        # 1. IMU preintegration & state prediction
-        prev = tc.smoother_node_idx
-        key_idx = tc.smoother_node_idx = prev + 1
-        info['tc_epoch'] = key_idx
-        _, tow_obs = time2gpst(obs.t)
-        start = tc.imu_idx
-        tc.imu_idx = max(start, int(imu_cut(tc.imu_data[0], tow_obs)))
-        pim, n_imu, gyro_mean = integrate_imu_segment(
-            tc.imu_params, tc.tc_bias, tc.imu_data, start, tc.imu_idx)
-        info['n_imu'] = n_imu
-        if n_imu == 0:
-            return np.array(tc.nav.x[0:3]), 'FLT', 0, info
+            return None
+        tc.smoother_node_idx = info['tc_epoch'] = 0
+        return _setup_epoch0(tc, obs, graph, values), None, None
 
-        estimate = tc.isam2.calculateEstimate()
-        if not estimate.exists(tc.Pose(prev)):
-            info['prev_pose_missing'] = prev
-            return np.array(tc.nav.x[0:3]), 'FLT', 0, info
-        if tc._pending_hold_factors:
-            hold_noise = huber_noise(_tc_ar._SIGMA_HOLD_CYC)
-            for key_a, key_b, b_val in tc._pending_hold_factors:
-                if estimate.exists(key_a) and estimate.exists(key_b):
-                    graph.add(gtsam.BetweenFactorDouble(key_a, key_b, b_val, hold_noise))
-            tc._pending_hold_factors.clear()
+    prev = tc.smoother_node_idx
+    key_idx = prev + 1
+    tc.smoother_node_idx = info['tc_epoch'] = key_idx
+    _, tow_obs = time2gpst(obs.t)
+    start = tc.imu_idx
+    tc.imu_idx = max(start, int(imu_cut(tc.imu_data[0], tow_obs)))
+    pim, n_imu, gyro_mean = integrate_imu_segment(
+        tc.imu_params, tc.tc_bias, tc.imu_data, start, tc.imu_idx)
+    info['n_imu'] = n_imu
+    if n_imu == 0:
+        return None
 
-        nav_prev = gtsam.NavState(estimate.atPose3(tc.Pose(prev)), estimate.atVector(tc.Vel(prev)))
-        bias_prev = estimate.atConstantBias(tc.Bias(prev))
-        pred_nav = pim.predict(nav_prev, bias_prev)
-        pred_pose = pred_nav.pose()
-        values.insert(tc.Pose(key_idx), pred_pose)
-        values.insert(tc.Vel(key_idx), pred_nav.velocity())
-        values.insert(tc.Bias(key_idx), bias_prev)
-        graph.add(gtsam.CombinedImuFactor(
-            tc.Pose(prev), tc.Vel(prev), tc.Pose(key_idx), tc.Vel(key_idx),
-            tc.Bias(prev), tc.Bias(key_idx), pim))
-        values.insert(tc.Mount(key_idx), estimate.atPoint2(tc.Mount(prev)))
-        rw = float(tc.cfg.nhc_calib_rw)
-        graph.add(gtsam.BetweenFactorPoint2(
-            tc.Mount(prev), tc.Mount(key_idx), np.zeros(2),
-            gtsam.noiseModel.Isotropic.Sigma(2, rw)))
+    estimate = tc.isam2.calculateEstimate()
+    if not estimate.exists(tc.Pose(prev)):
+        info['prev_pose_missing'] = prev
+        return None
+    if tc._pending_hold_factors:
+        hold_noise = huber_noise(_tc_ar._SIGMA_HOLD_CYC)
+        for key_a, key_b, b_val in tc._pending_hold_factors:
+            if estimate.exists(key_a) and estimate.exists(key_b):
+                graph.add(gtsam.BetweenFactorDouble(key_a, key_b, b_val, hold_noise))
+        tc._pending_hold_factors.clear()
 
-    # 2. Cycle-slip detection & predicted antenna ECEF
+    nav_prev = gtsam.NavState(estimate.atPose3(tc.Pose(prev)), estimate.atVector(tc.Vel(prev)))
+    bias_prev = estimate.atConstantBias(tc.Bias(prev))
+    pred_nav = pim.predict(nav_prev, bias_prev)
+    pred_pose = pred_nav.pose()
+    values.insert(tc.Pose(key_idx), pred_pose)
+    values.insert(tc.Vel(key_idx), pred_nav.velocity())
+    values.insert(tc.Bias(key_idx), bias_prev)
+    graph.add(gtsam.CombinedImuFactor(
+        tc.Pose(prev), tc.Vel(prev), tc.Pose(key_idx), tc.Vel(key_idx),
+        tc.Bias(prev), tc.Bias(key_idx), pim))
+    values.insert(tc.Mount(key_idx), estimate.atPoint2(tc.Mount(prev)))
+    rw = float(tc.cfg.nhc_calib_rw)
+    graph.add(gtsam.BetweenFactorPoint2(
+        tc.Mount(prev), tc.Mount(key_idx), np.zeros(2),
+        gtsam.noiseModel.Isotropic.Sigma(2, rw)))
+    return pred_pose, gyro_mean, estimate
+
+
+def run_tc_epoch(tc, obs, obsb, dd, info):
+    """Predict, update the smoother with this epoch's measurements, then resolve ambiguities."""
+    graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
+    prediction = _predict_epoch(tc, obs, dd, graph, values, info)
+    if prediction is None:
+        return np.array(tc.nav.x[:3]), 'FLT', 0, info
+    pred_pose, gyro_mean, estimate = prediction
+    key_idx = tc.smoother_node_idx
+
     info['nsat'] = len(dd.sat)
     info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.obs_sd, dd.sat, dd.iu)
     pred_ecef = tc._antenna_ecef(pred_pose)
 
-    # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
-    n_dd, active, cp_factors = _tc_factors.build_dd_factors(
+    info['n_dd'], active, cp_factors = _tc_factors.build_dd_factors(
         tc, graph, values, obs, obsb, dd, tc.Pose(key_idx), estimate)
-    info['n_dd'] = n_dd
     omega = _tc_factors.unbiased_gyro(tc, gyro_mean)
     _tc_factors.add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info)
     if tc.nhc is not None:
         graph.add(tc.nhc(tc.Pose(key_idx), tc.Vel(key_idx), tc.Mount(key_idx), omega))
         info['nhc'] = True
 
-    # 4. Fixed-lag smoother update
     pose_tc = _solve_isam2(tc, graph, values, key_idx, info)
     if pose_tc is None:
         return np.array(tc.nav.x[:3]), 'FLT', 0, info
 
-    # 5. Post-fit DDCP integer-jump slip check, then continuous LAMBDA AR
     flagged, reset = _tc_slip.detect_postfit_slips(tc, tc._last_estimate, cp_factors)
     info['n_postfit_slip'] = len(reset)
     float_antenna_ecef = tc._antenna_ecef(pose_tc)
@@ -231,11 +232,10 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
         active.pop(sf, None)
     n_fixed, fixed_pos = _tc_ar.run_ar(tc, dd.sat, dd.el, active, tc.Pose(key_idx))
 
-    sol, tag, n_fixed = _decide_fix_or_flt(
-        tc, float_antenna_ecef, n_fixed, fixed_pos, info)
+    solution = _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info)
     info['bias_acc'] = tc.tc_bias.accelerometer()
     info['bias_gyro'] = tc.tc_bias.gyroscope()
-    return sol, tag, n_fixed, info
+    return (*solution, info)
 
 
 class ImuGnssTc:
