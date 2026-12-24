@@ -39,13 +39,13 @@ def test_cpp_ddcp_factor():
     sat_j = gtsam.Point3(4200000.0, 21000000.0, 15500000.0)
     sat_ref_b = gtsam.Point3(-15199970.0, 12000030.0, 18300030.0)
     sat_j_b = gtsam.Point3(4199975.0, 20999975.0, 15499975.0)
-    noise = gtsam.noiseModel.Isotropic.Sigma(1, 0.01)
-    f = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        1, 2, 3,
-        21000000.1, 21000100.2, 22000000.3, 22000050.4,
-        sat_ref, sat_j, sat_ref_b, sat_j_b,
-        gtsam.Point3(*BASE), 0.1903,
-        gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE), noise)
+    base_pt = gtsam.Point3(*BASE)
+    arm = gtsam.gnss.LeverArm(gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE))
+    f = gtsam.DoubleDifferenceCarrierPhaseFactorArm(1, arm)
+    f.add(2, gtsam.gnss.DifferencedCarrierPhase(0.1903, base_pt, sat_ref_b, sat_ref),
+          21000000.1 - 21000100.2, 0.01 / np.sqrt(2.0))
+    f.add(3, gtsam.gnss.DifferencedCarrierPhase(0.1903, base_pt, sat_j_b, sat_j),
+          22000000.3 - 22000050.4, 0.01 / np.sqrt(2.0))
     v = gtsam.Values()
     v.insert(1, gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2),
                             gtsam.Point3(310.0, -220.0, 4.0)))

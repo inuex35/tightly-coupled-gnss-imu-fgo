@@ -6,7 +6,7 @@ import numpy as np
 
 from . import batch_ar as _ar
 from . import batch_graph as _graph
-from .batch_preparation import load, prepare, save
+from .batch_preparation import N_COLS, load, prepare, save
 from .config import BatchConfig
 from .utils import load_imu_csv as _load_imu_csv
 
@@ -26,6 +26,8 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     """
     cfg = cfg or BatchConfig()
     rows, tow, rb, pos0 = meas["rows"], meas["tow"], meas["rb"], meas["pos0"]
+    if rows.ndim != 2 or rows.shape[1] != N_COLS:
+        raise ValueError("Expected satellite rows from prepare(), rebuild legacy DD caches")
     n_ep = len(tow)
 
     def solve(graph, init):
@@ -37,8 +39,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial float trajectory.
     t0 = time.perf_counter()
     g_graph, g_init = _graph.build_gnss_graph(
-        rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"),
-        glo_cp_rows=meas.get("glo_cp_rows"))
+        rows, meas["dop"], tow, rb, pos0, cfg)
     g_flt, _, g_info = solve(g_graph, g_init)
     out["gnss_fix"] = _graph.gnss_positions(g_flt, n_ep)
     log(f"GNSS-only batch (float): {time.perf_counter() - t0:.1f}s {g_info}")

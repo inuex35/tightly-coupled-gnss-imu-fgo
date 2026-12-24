@@ -1,6 +1,6 @@
 [build-system]
-requires = ["scikit-build-core>=0.9"]
-build-backend = "scikit_build_core.build"
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "gnss-fgo"
@@ -22,7 +22,5 @@ plot = ["matplotlib"]
 [project.urls]
 Repository = "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
 
-[tool.scikit-build]
-cmake.version = ">=3.22"
-cmake.build-type = "Release"
-wheel.packages = ["src/gnss_fgo"]
+[tool.setuptools.packages.find]
+where = ["src"]

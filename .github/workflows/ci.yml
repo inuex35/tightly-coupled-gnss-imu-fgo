@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,12 +15,23 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev libeigen3-dev
-          pip install pytest scikit-build-core pybind11 setuptools ninja gtsam-develop
-          pip install --no-build-isolation -e .
+          sudo apt-get update -qq
+          sudo apt-get install -y libeigen3-dev ninja-build
+          pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
+        run: python -m pyflakes src/gnss_fgo/ tests/ examples/
+      - name: Install GTSAM with satellite-difference bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          pip install pyflakes
-          python -m pyflakes src/gnss_fgo/ tests/ examples/
+          # Use the upstream Linux wheel until the full platform matrix publishes to PyPI.
+          if ! pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'; then
+            gh run download 51396602992 -R borglab/gtsam \
+              -n cibw-wheels-cp312-manylinux_x86_64 -D "$RUNNER_TEMP/wheels"
+            cd "$RUNNER_TEMP/wheels"
+            wheel=gtsam_develop-4.3.2.dev202612231738-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+            echo "7ee125ebb1704a22e7262dd42b9ec051fa6ae26682a89a7de1f8ea13deac1a08  $wheel" | sha256sum -c -
+            pip install "$wheel"
+          fi
       - name: Unit tests
         run: pytest tests/ -v -s

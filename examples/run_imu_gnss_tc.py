@@ -24,7 +24,7 @@ import cssrlib.rinex as rn
 import cssrlib.gnss as gn
 from cssrlib.gnss import ecef2pos
 from gnss_fgo import ImuGnssTc, load_imu_csv
-from gnss_fgo.utils import auto_detect_signals_with_doppler
+from gnss_fgo.utils import open_rinex
 
 
 def parse_args():
@@ -38,25 +38,7 @@ def parse_args():
 def main():
     obsfile, basefile, navfile, imufile, reffile = parse_args()
 
-    # Auto-detect signals from rover/base RINEX headers. max_freq=3 picks
-    # the lowest 3 bands by priority (L1/L2/L5 family); systems missing a
-    # band are kept (strict_freq=False).
-    nav_nf = 3
-    dec = rn.rnxdec()
-    decb = rn.rnxdec()
-    dec.decode_obsh(obsfile)
-    decb.decode_obsh(basefile)
-    # GLONASS uses DDPR + SD Doppler (+ same-channel DDCP when FDMA channels match).
-    sigs, sigsb = auto_detect_signals_with_doppler(
-        dec.sig_map, decb.sig_map, max_freq=nav_nf,
-        systems=[gn.uGNSS.GPS, gn.uGNSS.GAL, gn.uGNSS.QZS, gn.uGNSS.BDS, gn.uGNSS.GLO],
-    )
-    dec.setSignals(sigs)
-    decb.setSignals(sigsb)
-    nav = gn.Nav(nf=nav_nf)
-    dec.decode_nav(navfile, nav)
-    nav.glo_ch.update(dec.glo_ch)
-
+    dec, decb, nav = open_rinex(obsfile, basefile, navfile)
     base_ecef = np.array(list(decb.pos))
     if np.linalg.norm(base_ecef) == 0:
         print("Error: base position not found in RINEX header")

@@ -1,8 +1,8 @@
-"""Double-difference pairing and GTSAM AmbiguityGraph AR tests."""
+"""Reference-free grouping and GTSAM AmbiguityGraph AR tests."""
 import numpy as np
 import gtsam
 
-from gnss_fgo.ar import double_difference
+from gnss_fgo.ar import _ambiguity_bands, _hold_constraints
 from gnss_fgo.manifold_ar import ManifoldAmbiguityConditioner
 
 KEYS = [(1, 0), (2, 0), (3, 0), (4, 0)]     # four GPS sats, one band
@@ -28,9 +28,8 @@ def test_clean_fix_recovers_integers():
     amb_graph = gtsam.AmbiguityGraph(edges)
     res = ManifoldAmbiguityConditioner(amb_graph).resolve(
         fg, init, [key_pose], True, gtsam.LatticeReduction.MLAMBDA)
-    for row, tgt in enumerate(KEYS[1:]):
-        expected = round(TRUTH[tgt] - TRUTH[KEYS[0]])
-        assert abs(res.integer_cycles[row] - expected) < 1e-9
+    expected = amb_graph.cycleBasis() @ np.array([TRUTH[k] for k in KEYS])
+    np.testing.assert_allclose(res.integer_cycles, expected)
 
 
 def test_noisy_float_is_not_blindly_fixed():
@@ -54,32 +53,31 @@ def test_noisy_float_is_not_blindly_fixed():
     assert not res.fixed
 
 
-def test_reference_is_shared_within_group():
-    pairs = double_difference(KEYS, EL)
-    assert len({ref for ref, _ in pairs}) == 1 and len(pairs) == 3
+def test_ambiguity_bands_preserve_all_eligible_satellites():
+    assert _ambiguity_bands(KEYS[::-1], EL, 0) == [KEYS]
+    assert _ambiguity_bands(KEYS, EL, 0.6) == [KEYS[:3]]
 
 
-def test_elevation_mask_drops_low_sats():
-    pairs = double_difference(KEYS, EL, el_mask=0.6)
-    assert 4 not in {s for pair in pairs for (s, _) in pair}
+def test_bands_exclude_glonass_and_singletons():
+    from cssrlib.gnss import prn2sat, uGNSS
+    glo = [(prn2sat(uGNSS.GLO, p), 0) for p in (1, 2)]
+    keys = KEYS + [(1, 1)] + glo
+    assert _ambiguity_bands(keys, {s: 1. for s, _ in keys}, 0.) == [KEYS]
 
 
-def test_double_difference_picks_highest_elevation_when_no_snr():
-    el = {1: 0.5, 2: 0.7, 3: 0.9, 4: 1.2}
-    pairs = double_difference(KEYS, el)
-    refs = {ref for ref, _ in pairs}
-    assert refs == {(4, 0)}
+def test_hold_uses_actual_cycle_sign_and_edge_order():
+    from types import SimpleNamespace
+    cond = SimpleNamespace(edge_keys=[31, 8, 16], cycle_basis=np.array([[1, 0, -1], [-1, 1, 0]]))
+    assert _hold_constraints(cond, [7, -5]) == [(16, 31, 7.), (31, 8, -5.)]
 
 
-def test_double_difference_prefers_higher_snr_over_slightly_higher_el():
-    el = {1: 1.0, 2: 0.9, 3: 0.5, 4: 0.4}
-    snr = {1: 25.0, 2: 45.0, 3: 30.0, 4: 30.0}
-    pairs = double_difference(KEYS, el, snr=snr)
-    refs = {ref for ref, _ in pairs}
-    assert refs == {(2, 0)}
-
-
-def test_ref_sat_var_proxy_monotonic_in_el_and_snr():
-    from gnss_fgo.factors import ref_sat_var_proxy
-    assert ref_sat_var_proxy(1.2, 40.0) < ref_sat_var_proxy(0.6, 40.0)
-    assert ref_sat_var_proxy(0.8, 45.0) < ref_sat_var_proxy(0.8, 30.0)
+def test_multiple_bands_have_independent_integer_cycles():
+    keys = [31, 8, 16, 24, 9]
+    edges = [gtsam.AmbiguityEdge(0, 0, i % 2, k) for i, k in enumerate(keys)]
+    cond = ManifoldAmbiguityConditioner(gtsam.AmbiguityGraph(edges))
+    values = np.array([10, 30, 20, -10, 42])
+    holds = _hold_constraints(cond, cond.cycle_basis @ values)
+    assert len(holds) == 3
+    for a, b, n in holds:
+        assert keys.index(a) % 2 == keys.index(b) % 2
+        assert values[keys.index(b)] - values[keys.index(a)] == n

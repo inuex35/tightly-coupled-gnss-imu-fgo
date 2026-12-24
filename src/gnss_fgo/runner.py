@@ -150,7 +150,7 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
     )
     tc.lever_arm_tc = gtsam.Point3(*tc.lever_arm)
     params = gtsam.ISAM2Params()
-    params.setFactorization("QR")
+    params.setFactorization(tc.cfg.factorization)
     params.setRelinearizeThreshold(0.01)
     params.relinearizeSkip = 1
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
@@ -211,9 +211,9 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
         if tc._pending_hold_factors:
             hold_noise = huber_noise(_tc_ar._SIGMA_HOLD_CYC)
-            for kt, kr, b_val in tc._pending_hold_factors:
-                if estimate.exists(kt) and estimate.exists(kr):
-                    graph.add(gtsam.BetweenFactorDouble(kt, kr, b_val, hold_noise))
+            for key_a, key_b, b_val in tc._pending_hold_factors:
+                if estimate.exists(key_a) and estimate.exists(key_b):
+                    graph.add(gtsam.BetweenFactorDouble(key_a, key_b, b_val, hold_noise))
             tc._pending_hold_factors.clear()
 
         pose_prev = estimate.atPose3(tc.Pose(key_idx - 1))
@@ -244,12 +244,11 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
         pred_nav.pose(), R_enu2ecef @ pred_enu + tc.base_ecef)
 
     # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
-    snr_per_sat = _tc_factors.max_snr_per_sat(obs, iu, tc.nav.nf)
     n_dd, visible_sat_freqs, seeded_sat_freqs = _tc_factors.build_dd_factors(
         tc, graph, values, obs, obsb, obs_sd,
         rs, rsb, sat, el, iu, ir_map,
         tc.Pose(key_idx), tc.lever_arm_tc,
-        existing_estimate=estimate, snr=snr_per_sat)
+        existing_estimate=estimate)
     info['n_dd'] = n_dd
     _tc_factors.add_sd_doppler_factors(
         tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el, iu,
@@ -275,7 +274,6 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
     n_fixed, fixed_pos = _tc_ar.run_ar(
         tc, sat, el, amb_dict,
         key_pose=tc.Pose(key_idx),
-        snr=snr_per_sat,
         visible_sat_freqs=visible_sat_freqs - flagged,
         seeded_sat_freqs=seeded_sat_freqs)
 

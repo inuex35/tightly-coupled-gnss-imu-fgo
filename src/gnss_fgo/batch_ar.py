@@ -9,8 +9,10 @@ import scipy.sparse as sp
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
-from .ar import ffrt_ratio_threshold
-from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
+from cssrlib.gnss import uGNSS
+
+from .ar import ambiguity_graph, cycle_indices, ffrt_ratio_threshold
+from .batch_preparation import ARC, EPOCH, SAT, SYSTEM, observation_groups
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
@@ -185,15 +187,20 @@ class ArcUnion:
 
 
 def group_epochs(rows):
-    """{k: (pairs, arcs)} from epoch-sorted DD rows."""
-    ep = rows[:, EPOCH].astype(int)
-    if np.any(np.diff(ep) < 0):
-        raise ValueError("DD rows must be sorted by epoch")
-    ks, start = np.unique(ep, return_index=True)
+    """Build independent integer differences from the same cycle basis as sequential AR."""
+    epochs = {}
+    for band in observation_groups(rows):
+        if band[0, SYSTEM] == uGNSS.GLO:
+            continue
+        arcs = band[band[:, ARC] >= 0, ARC].astype(int)
+        if len(arcs) >= 2:
+            epochs.setdefault(int(band[0, EPOCH]), []).append([N(int(a)) for a in arcs])
     out = {}
-    for k, r in zip(ks, np.split(rows[:, [ARC_REF, ARC_TGT]].astype(int), start[1:])):
-        pairs = np.unique(r, axis=0)
-        out[int(k)] = (pairs, np.unique(pairs))
+    for k, bands in epochs.items():
+        graph = ambiguity_graph(bands)
+        arcs = np.array([gtsam.Symbol(edge.key).index() for edge in graph.edges()], dtype=int)
+        neg, pos = cycle_indices(graph.cycleBasis())
+        out[k] = (np.column_stack((arcs[neg], arcs[pos])), np.sort(arcs))
     return out
 
 
@@ -272,6 +279,8 @@ def state_stds(graph, values, groups, n_ep, dims, mount_key):
 
 def dd_problems(groups, values, cov):
     """[(k, pairs, ahat, Qa)]: DD float ambiguities and covariance per epoch."""
+    if not groups:
+        return []
     narc = max(int(arcs[-1]) for _, arcs in groups.values()) + 1
     sd_all = np.array([values.atDouble(N(a)) if values.exists(N(a)) else np.nan
                        for a in range(narc)])
@@ -342,7 +351,7 @@ def _solve_partial_chunk(chunk):
 def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
     """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
     probs = dd_problems(groups, values, cov)
-    stats = {"problems": len(probs), "new": 0, "same": 0, "conflict": 0}
+    stats = {"problems": len(probs), "ratio_pass": 0, "new": 0, "same": 0, "conflict": 0}
     if not probs:
         return [], [], set(), stats
     best, _, s, info = lambda_batch([p[2] for p in probs], [p[3] for p in probs], workers)
@@ -394,21 +403,32 @@ _FIX_MIN_SATS = 4
 
 def validate_fix(rows, accepted, cp_res, n_ep,
                  fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS):
-    """Per-epoch FIX validation of the fixed solution."""
+    """Count independent resolved differences and bound their residual spread in meters."""
     uf = ArcUnion(accepted)
-    k = rows[:, EPOCH].astype(int)
-    resolved = np.array([uf.resolved(rows[i, ARC_REF], rows[i, ARC_TGT])
-                         for i in range(len(rows))], dtype=bool)
-    n_res = np.bincount(k[resolved], minlength=n_ep)
+    n_res = np.zeros(n_ep, dtype=int)
     worst = np.zeros(n_ep)
-    np.maximum.at(worst, k[resolved], np.abs(np.nan_to_num(cp_res[resolved], nan=np.inf)))
-    # Count unique satellites (both ref and tgt) per epoch in O(n_rows)
     sat_sets = [set() for _ in range(n_ep)]
-    for i in np.flatnonzero(resolved):
-        ep = int(k[i])
-        sat_sets[ep].add(int(rows[i, SATNO_REF]))
-        sat_sets[ep].add(int(rows[i, SATNO_TGT]))
-    sats = np.fromiter((len(s) for s in sat_sets), dtype=int, count=n_ep)
+    phase = rows[rows[:, ARC] >= 0]
+    if len(cp_res) != len(phase):
+        raise ValueError("Projected residual count differs from carrier observation count")
+    offset = 0
+    for band in observation_groups(phase):
+        residuals = cp_res[offset:offset + len(band)]
+        offset += len(band)
+        if band[0, SYSTEM] == uGNSS.GLO:
+            continue
+        k = int(band[0, EPOCH])
+        components = {}
+        for i, arc in enumerate(band[:, ARC]):
+            components.setdefault(uf.find(int(arc))[0], []).append(i)
+        for members in components.values():
+            if len(members) < 2:
+                continue
+            n_res[k] += len(members) - 1
+            sat_sets[k].update(band[members, SAT].astype(int))
+            errors = residuals[members]
+            spread = np.ptp(errors) if np.isfinite(errors).all() else np.inf
+            worst[k] = max(worst[k], spread)
+    sats = np.fromiter(map(len, sat_sets), dtype=int, count=n_ep)
     enough = (n_res >= fix_min_pairs) & (sats >= fix_min_sats)
-    fix = enough & (worst <= fix_res)
-    return fix, enough & ~fix, worst
+    return enough & (worst <= fix_res), enough & (worst > fix_res), worst

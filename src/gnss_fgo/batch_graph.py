@@ -1,40 +1,33 @@
 """Batch graph construction and whole-run LM solver."""
 
-from itertools import chain
 import time
 
 import gtsam
 import numpy as np
+from cssrlib.gnss import uGNSS
 from gtsam.symbol_shorthand import B, N, V, X
-
-
-from ._extra_factors import (
-    DoubleDifferenceCarrierPhaseIfbFactor,
-    DoubleDifferenceCarrierPhaseIfbFactorArm,
-    DoubleDifferencePseudorangeIfbFactor,
-    DoubleDifferencePseudorangeIfbFactorArm,
-)
 from gtsam import (
-    DopplerMeasurement,
+    ClockElimination,
     SingleDifferenceDopplerFactor,
     SingleDifferenceDopplerFactorArm,
-    SingleDifferenceDopplerMeasurement,
+    gnss,
 )
+
 from .batch_preparation import (
-    ARC_REF, ARC_TGT, CP_BR, CP_BT, CP_RR, CP_RT, D_EPOCH, D_HZ, D_LAM,
-    D_SATPOS, D_SATVEL, D_SNR, EPOCH, GLO_ARC_REF, GLO_ARC_TGT, GLO_CP_BR,
-    GLO_CP_BT, GLO_CP_RR, GLO_CP_RT, GLO_DCH, GLO_EPOCH, GLO_FREQ,
-    GLO_LAM_REF, GLO_LAM_TGT, GLO_PR_BR, GLO_PR_BT, GLO_PR_RR, GLO_PR_RT,
-    GLO_SAT_BR, GLO_SAT_BT, GLO_SAT_RR, GLO_SAT_RT, GLO_WEIGHT, LAM,
-    PR_BR, PR_BT, PR_RR, PR_RT, SAT_BR, SAT_BT, SAT_RR, SAT_RT, WEIGHT,
+    ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SAT, D_SATPOS, D_SATVEL,
+    D_SNR, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
 )
-from .factors import sd_doppler_sat_sigma
+from .factors import (
+    DopplerObservation, add_code, add_correction, add_phase, correction_key,
+    fill_sd_doppler, projected_factories,
+)
 from .utils import (
-    HUBER_K, enu_frame, geman_mcclure_noise, huber_noise,
+    HUBER_K, enu_frame,
     integrate_imu_segment, make_imu_params,
 )
 
 # Fixed batch graph / GNC-GM algorithm constants (not user tunables)
+_SCALAR = gtsam.noiseModel.mEstimator.Base.ReweightScheme.Scalar
 _SIG_AMB = 30.0          # [cyc] SD ambiguity gauge prior
 _SIG_FIX = 1e-3          # [cyc] integer DD constraint
 _HUBER_DOP = 1.0         # GNSS-only SD Doppler Huber threshold
@@ -44,39 +37,14 @@ _GNC_MU_STEP = 4.0
 _GNC_INNER_ITERS = 10
 
 
-def sat_points(r, cols=(SAT_RR, SAT_RT, SAT_BR, SAT_BT)):
-    """(ref@rover, tgt@rover, ref@base, tgt@base) satellite positions."""
-    return tuple(gtsam.Point3(*r[c]) for c in cols)
-
-
-def _iter_sd_doppler_epochs(dop, n_ep, dop_sigma0, pos_fn):
-    """Yield (k, [SingleDifferenceDopplerMeasurement, ...]) per epoch."""
+def _iter_sd_doppler_epochs(dop, n_ep):
+    """Decode cached observations for epochs with at least one satellite pair."""
     starts = np.searchsorted(dop[:, D_EPOCH].astype(int), np.arange(n_ep + 1))
-    for k in range(n_ep):
-        d = dop[starts[k]:starts[k + 1]]
-        if len(d) < 2:
-            continue
-        sigmas = [sd_doppler_sat_sigma(dop_sigma0, t[D_SNR]) for t in d]
-        ir = int(np.argmin(sigmas))
-        ref, s_ref = d[ir], sigmas[ir]
-        rr = pos_fn(k)
-        ref_meas = DopplerMeasurement(
-            ref[D_HZ], ref[D_LAM],
-            gtsam.Point3(*ref[D_SATPOS]), gtsam.Point3(*ref[D_SATVEL]),
-            rr, 0.0, float(s_ref))
-        meas = [
-            SingleDifferenceDopplerMeasurement(
-                DopplerMeasurement(
-                    t[D_HZ], t[D_LAM],
-                    gtsam.Point3(*t[D_SATPOS]), gtsam.Point3(*t[D_SATVEL]),
-                    rr, 0.0, float(s_t)),
-                ref_meas)
-            for j, (t, s_t) in enumerate(zip(d, sigmas))
-            if j != ir
-        ]
-        yield k, meas
-
-GNSS_DIMS = {"x": 3, "v": 3, "n": 1, "l": 1, "g": 1, "c": 1}
+    for k, (start, stop) in enumerate(zip(starts, starts[1:])):
+        if stop - start >= 2:
+            yield k, [DopplerObservation(int(r[D_SAT]), r[D_SATPOS], r[D_SATVEL],
+                                         float(r[D_HZ]), float(r[D_LAM]), float(r[D_SNR]))
+                      for r in dop[start:stop]]
 
 
 def GLO_N(a):
@@ -94,114 +62,55 @@ def GLO_CODE_IFB(f):
     return gtsam.symbol("c", int(f))
 
 
-_GLO_SAT_COLS = (GLO_SAT_RR, GLO_SAT_RT, GLO_SAT_BR, GLO_SAT_BT)
-
-
-def _seed_amb(graph, init, seen, key, cpr, cpb, prr, prb, lam, prior):
-    if key in seen:
-        return
-    seen.add(key)
-    sd = float(((cpr - cpb) - (prr - prb)) / lam)
-    init.insert(key, sd)
-    graph.add(gtsam.PriorFactorDouble(key, sd, prior))
-
-
-def add_glo_ambiguities(graph, init, glo_cp_rows, sig_amb):
-    """Seed GLONASS float ambiguities L(a) and per-frequency IFBs G(f), C(f)."""
-    seen_amb, seen_ifb = set(), set()
-    prior_amb = gtsam.noiseModel.Isotropic.Sigma(1, sig_amb)
-    prior_ifb = gtsam.noiseModel.Isotropic.Sigma(1, 0.5)
-    prior_cifb = gtsam.noiseModel.Isotropic.Sigma(1, 2.0)
-    for r in glo_cp_rows:
-        f = int(r[GLO_FREQ])
-        if f not in seen_ifb:
-            seen_ifb.add(f)
-            for sym, prior in ((GLO_IFB(f), prior_ifb), (GLO_CODE_IFB(f), prior_cifb)):
-                init.insert(sym, 0.0)
-                graph.add(gtsam.PriorFactorDouble(sym, 0.0, prior))
-        _seed_amb(graph, init, seen_amb, GLO_N(r[GLO_ARC_REF]), r[GLO_CP_RR],
-                  r[GLO_CP_BR], r[GLO_PR_RR], r[GLO_PR_BR], r[GLO_LAM_REF], prior_amb)
-        _seed_amb(graph, init, seen_amb, GLO_N(r[GLO_ARC_TGT]), r[GLO_CP_RT],
-                  r[GLO_CP_BT], r[GLO_PR_RT], r[GLO_PR_BT], r[GLO_LAM_TGT], prior_amb)
-
-
 def add_ambiguities(graph, init, rows, sig_amb):
-    """N(a) per arc, seeded with SD carrier-minus-code, plus a weak prior."""
-    seen = set()
-    prior = gtsam.noiseModel.Isotropic.Sigma(1, sig_amb)
+    """Seed each arc once and add per-frequency GLONASS IFB priors."""
+    def prior(key, value, sigma):
+        if not init.exists(key):
+            init.insert(key, float(value))
+            graph.addPriorDouble(key, float(value), gtsam.noiseModel.Isotropic.Sigma(1, sigma))
+
     for r in rows:
-        lam = r[LAM]
-        _seed_amb(graph, init, seen, N(r[ARC_REF]), r[CP_RR], r[CP_BR],
-                  r[PR_RR], r[PR_BR], lam, prior)
-        _seed_amb(graph, init, seen, N(r[ARC_TGT]), r[CP_RT], r[CP_BT],
-                  r[PR_RT], r[PR_BT], lam, prior)
-    return seen
+        glo = r[SYSTEM] == uGNSS.GLO
+        if glo:
+            prior(GLO_CODE_IFB(r[FREQ]), 0., 2.)
+            add_correction(graph, init, GLO_CODE_IFB(r[FREQ]), r[CHANNEL])
+        if r[ARC] >= 0:
+            if glo:
+                prior(GLO_IFB(r[FREQ]), 0., 0.5)
+                add_correction(graph, init, GLO_IFB(r[FREQ]), r[CHANNEL])
+            key = (GLO_N if glo else N)(int(r[ARC]))
+            prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
 
 
-def _append_dd_factors(graph, rows, glo_cp_rows, base, cfg, noise_fn,
-                       lever=None, ecef_T_nav=None, idx=None):
-    """Append DDPR/DDCP/GLONASS-IFB factors (point or lever-arm Pose3 variants)."""
-    arm = lever is not None
-    for r in rows:
-        k, lam, w = int(r[EPOCH]), r[LAM], r[WEIGHT]
-        sr, st, sbr, sbt = sat_points(r)
-        if idx is not None:
-            idx["pr"].append(graph.size())
-        if arm:
-            graph.add(gtsam.DoubleDifferencePseudorangeFactorArm(
-                X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt,
-                base, lever, ecef_T_nav, noise_fn(cfg.sig_pr * w)))
-        else:
-            graph.add(gtsam.DoubleDifferencePseudorangeFactor(
-                X(k), r[PR_RR], r[PR_BR], r[PR_RT], r[PR_BT], sr, st, sbr, sbt,
-                base, noise_fn(cfg.sig_pr * w)))
-        if r[ARC_REF] >= 0:
+def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, idx=None):
+    """Eliminate a shared clock independently for code and phase in each band."""
+    for group in observation_groups(rows):
+        k, system, freq = map(int, group[0, :3])
+        glo = system == uGNSS.GLO
+        keys = (X(k),) if arm is None else (X(k), arm)
+        args = (*keys, ClockElimination.Projection, robust)
+        for phase, factory in enumerate(projected_factories(glo, arm)):
+            obs = group[group[:, ARC] >= 0] if phase else group
+            if len(obs) < 2:
+                continue
+            factor = factory(*args)
+            sigmas = obs[:, WEIGHT] * (cfg.sig_cp if phase else cfg.sig_pr)
+            for r, sigma in zip(obs, sigmas):
+                points = (base, r[SAT_BASE], r[SAT_ROVER])
+                bias = None
+                if glo:
+                    bias = correction_key(GLO_IFB(freq) if phase else GLO_CODE_IFB(freq), float(r[CHANNEL]))
+                if phase:
+                    key = (GLO_N if glo else N)(int(r[ARC]))
+                    add_phase(factor, key, r[LAM], *points, r[PHASE], sigma, bias)
+                else:
+                    add_code(factor, *points, r[CODE], sigma, bias)
             if idx is not None:
-                idx["cp"].append(graph.size())
-            if arm:
-                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
-                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt,
-                    base, lam, lever, ecef_T_nav, noise_fn(cfg.sig_cp * w)))
-            else:
-                graph.add(gtsam.DoubleDifferenceCarrierPhaseFactor(
-                    X(k), N(int(r[ARC_REF])), N(int(r[ARC_TGT])),
-                    r[CP_RR], r[CP_BR], r[CP_RT], r[CP_BT], sr, st, sbr, sbt,
-                    base, lam, noise_fn(cfg.sig_cp * w)))
-    if glo_cp_rows is not None and len(glo_cp_rows):
-        for r in glo_cp_rows:
-            k, f, w = int(r[GLO_EPOCH]), int(r[GLO_FREQ]), r[GLO_WEIGHT]
-            sr, st, sbr, sbt = sat_points(r, _GLO_SAT_COLS)
-            if idx is not None:
-                idx["pr"].append(graph.size())
-            if arm:
-                graph.add(DoubleDifferencePseudorangeIfbFactorArm(
-                    X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR],
-                    r[GLO_PR_RT], r[GLO_PR_BT], sr, st, sbr, sbt, base,
-                    r[GLO_DCH], lever, ecef_T_nav, noise_fn(cfg.sig_pr * w)))
-            else:
-                graph.add(DoubleDifferencePseudorangeIfbFactor(
-                    X(k), GLO_CODE_IFB(f), r[GLO_PR_RR], r[GLO_PR_BR],
-                    r[GLO_PR_RT], r[GLO_PR_BT], sr, st, sbr, sbt, base,
-                    r[GLO_DCH], noise_fn(cfg.sig_pr * w)))
-            if idx is not None:
-                idx["glo_cp"].append(graph.size())
-            if arm:
-                graph.add(DoubleDifferenceCarrierPhaseIfbFactorArm(
-                    X(k), GLO_N(int(r[GLO_ARC_REF])), GLO_N(int(r[GLO_ARC_TGT])),
-                    GLO_IFB(f), r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT],
-                    r[GLO_CP_BT], sr, st, sbr, sbt, base, r[GLO_LAM_REF],
-                    r[GLO_LAM_TGT], r[GLO_DCH], lever, ecef_T_nav,
-                    noise_fn(cfg.sig_cp * w)))
-            else:
-                graph.add(DoubleDifferenceCarrierPhaseIfbFactor(
-                    X(k), GLO_N(int(r[GLO_ARC_REF])), GLO_N(int(r[GLO_ARC_TGT])),
-                    GLO_IFB(f), r[GLO_CP_RR], r[GLO_CP_BR], r[GLO_CP_RT],
-                    r[GLO_CP_BT], sr, st, sbr, sbt, base, r[GLO_LAM_REF],
-                    r[GLO_LAM_TGT], r[GLO_DCH], noise_fn(cfg.sig_cp * w)))
+                idx["cp" if phase else "pr"].append((graph.size(), sigmas))
+            graph.add(factor)
 
 
-def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=None):
+def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
     """PR + CP + SD-Doppler + WNOA GNSS-only graph for initial trajectory."""
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
@@ -219,15 +128,13 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg, pr_rows=None, glo_cp_rows=No
     graph.add(gtsam.PriorFactorVector(
         V(0), np.zeros(3), gtsam.noiseModel.Isotropic.Sigma(3, 50.0)))
     add_ambiguities(graph, init, rows, _SIG_AMB)
-    if glo_cp_rows is not None and len(glo_cp_rows):
-        add_glo_ambiguities(graph, init, glo_cp_rows, _SIG_AMB)
-    _append_dd_factors(
-        graph, chain(rows, pr_rows if pr_rows is not None else ()),
-        glo_cp_rows, base, cfg, lambda s: huber_noise(s, HUBER_K))
+    robust = gtsam.noiseModel.mEstimator.Huber.Create(HUBER_K, _SCALAR)
+    _append_projected_factors(graph, rows, base, cfg, robust)
     dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
-    for k, meas_k in _iter_sd_doppler_epochs(
-            dop, n_ep, cfg.tc.dop_sigma0, lambda _: pos0_pt):
-        graph.add(SingleDifferenceDopplerFactor(V(k), meas_k, dop_robust))
+    for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
+        fac = SingleDifferenceDopplerFactor(V(k), dop_robust)
+        fill_sd_doppler(fac, observations, pos0_pt, cfg.tc.dop_sigma0)
+        graph.add(fac)
     return graph, init
 
 
@@ -329,32 +236,26 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
         np.array([0.05] * 3 + [0.005] * 3))))
 
     add_ambiguities(graph, init, rows, _SIG_AMB)
-    glo_cp_rows = meas.get("glo_cp_rows", ())
-    if len(glo_cp_rows):
-        add_glo_ambiguities(graph, init, glo_cp_rows, _SIG_AMB)
     return graph, init, ecef_T_nav, omega
 
 
-def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, gnss_noise, dop_robust=None):
+def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
     """Clone TC backbone and append GNSS PR/CP/GLO/Doppler factors."""
     rows, dop, tow, rb = meas["rows"], meas["dop"], meas["tow"], meas["rb"]
     n_ep = len(tow)
     lever, base = gtsam.Point3(*cfg.lever), gtsam.Point3(*rb)
     graph = gtsam.NonlinearFactorGraph(base_graph)
 
-    idx = {"pr": [], "cp": [], "glo_cp": [], "dop": [], "dop_k": []}
-    _append_dd_factors(
-        graph, chain(rows, meas.get("pr_rows", ())), meas.get("glo_cp_rows", ()),
-        base, cfg, gnss_noise, lever=lever, ecef_T_nav=ecef_T_nav, idx=idx)
+    idx = {"pr": [], "cp": [], "dop": []}
+    _append_projected_factors(graph, rows, base, cfg, robust, gnss.LeverArm(lever, ecef_T_nav), idx)
 
-    for k, meas_k in _iter_sd_doppler_epochs(
-            dop, n_ep, cfg.tc.dop_sigma0, lambda k: gtsam.Point3(*ant_ecef[k])):
+    for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
         idx["dop"].append(graph.size())
-        idx["dop_k"].append(k)
-        graph.add(SingleDifferenceDopplerFactorArm(
-            X(k), V(k), lever, ecef_T_nav, gtsam.Point3(*omega[k]),
-            meas_k, dop_robust))
-    idx = {key: np.array(val, dtype=np.int64) for key, val in idx.items()}
+        fac = SingleDifferenceDopplerFactorArm(
+            X(k), V(k), gnss.LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
+            robust)
+        fill_sd_doppler(fac, observations, ant_ecef[k], cfg.tc.dop_sigma0)
+        graph.add(fac)
     return graph, idx
 
 
@@ -381,10 +282,9 @@ def solve_tc_gnc_gm(meas, imu, ant_ecef, cfg, log=print):
     graph, idx = None, None
     for step_i, mu in enumerate(sched):
         c_eff = _GNC_C * float(np.sqrt(mu))
-        noise_fn = lambda s, c=c_eff: geman_mcclure_noise(s, c)
-        dop_robust = gtsam.noiseModel.mEstimator.GemanMcClure.Create(c_eff)
+        robust = gtsam.noiseModel.mEstimator.GemanMcClure.Create(c_eff, _SCALAR)
         graph, idx = attach_tc_gnss(
-            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, noise_fn, dop_robust)
+            base_graph, meas, cur_ant, ecef_T_nav, omega, cfg, robust)
         if step_i == 0:
             log(f"TC graph: {n_ep} keyframes, {graph.size()} factors, {cur.size()} variables "
                 f"({time.perf_counter() - t0:.1f}s)")
@@ -403,23 +303,16 @@ def antenna_ecef(values, ecef_T_nav, n_ep, lever):
 
 
 def residuals(graph, values, idx):
-    """Unwhitened residuals [m, m, m/s] of the DD PR / DD CP / SD Doppler factors."""
-    def res(ids):
-        out = np.full(len(ids), np.nan)
-        for j, i in enumerate(ids):
-            f = graph.at(int(i))
-            if f is None:
-                continue
-            out[j] = f.unwhitenedError(values)[0]
-        return out
+    """Undo the projection whitening to return one residual per satellite in meters."""
+    def res(blocks):
+        parts = [graph.at(i).unwhitenedError(values) * sigma for i, sigma in blocks]
+        return np.concatenate(parts) if parts else np.empty(0)
     dop_parts = []
-    for i, k in zip(idx["dop"], idx["dop_k"]):
+    for i in idx["dop"]:
         f = graph.at(int(i))
         if f is None:
             continue
-        dop_parts.append(np.asarray(
-            f.evaluateError(values.atPose3(X(int(k))), values.atVector(V(int(k)))),
-            dtype=float))
+        dop_parts.append(np.asarray(f.unwhitenedError(values), dtype=float))
     dop_res = np.concatenate(dop_parts) if dop_parts else np.empty(0, dtype=float)
     return res(idx["pr"]), res(idx["cp"]), dop_res
 

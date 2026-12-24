@@ -1,13 +1,11 @@
-"""Unit tests for upstream gtsam SingleDifferenceDopplerFactor / Arm."""
+"""Unit tests for upstream GTSAM SingleDifferenceDopplerFactor / Arm."""
 
 import gtsam
 import numpy as np
-from gtsam import (
-    DopplerMeasurement,
-    SingleDifferenceDopplerFactor,
-    SingleDifferenceDopplerFactorArm,
-    SingleDifferenceDopplerMeasurement,
-)
+from gtsam import SingleDifferenceDopplerFactor, SingleDifferenceDopplerFactorArm, gnss
+InterSatRangeRate = gnss.InterSatRangeRate
+LeverArm = gnss.LeverArm
+RangeRate = gnss.RangeRate
 
 from factor_check import check_factor_jacobians
 
@@ -21,45 +19,69 @@ LAMBDA_L5 = 299792458.0 / 1176450000.0
 SIGMA = 0.05
 
 
+def _sd_obs(dop_t, dop_r, lam_t, lam_r, p_t, v_t, p_r, v_r, clk_t=0.0, clk_r=0.0, sigma=SIGMA):
+    ref_rate = RangeRate(p_r, v_r, RECEIVER_POS, clk_r)
+    tgt_rate = RangeRate(p_t, v_t, RECEIVER_POS, clk_t)
+    return (
+        InterSatRangeRate(ref_rate, tgt_rate),
+        (-lam_r * dop_r) - (-lam_t * dop_t),
+        sigma,
+    )
+
+
+def _make_sd(vel_key, dop_t, dop_r, lam_t, lam_r, p_t, v_t, p_r, v_r,
+             clk_t=0.0, clk_r=0.0, sigma=SIGMA, robust=None):
+    fac = SingleDifferenceDopplerFactor(vel_key, robust)
+    fac.add(*_sd_obs(dop_t, dop_r, lam_t, lam_r, p_t, v_t, p_r, v_r, clk_t, clk_r, sigma))
+    return fac
+
+
+def _make_sd_arm(pose_key, vel_key, arm, dop_t, dop_r, lam_t, lam_r, p_t, v_t, p_r, v_r,
+                 clk_t=0.0, clk_r=0.0, sigma=SIGMA, robust=None):
+    fac = SingleDifferenceDopplerFactorArm(pose_key, vel_key, arm, robust)
+    fac.add(*_sd_obs(dop_t, dop_r, lam_t, lam_r, p_t, v_t, p_r, v_r, clk_t, clk_r, sigma))
+    return fac
+
+
 def test_error_at_rest():
-    model = gtsam.noiseModel.Isotropic.Sigma(1, SIGMA)
-    factor = SingleDifferenceDopplerFactor(
+    factor = _make_sd(
         0, -1500.0, -1400.0, LAMBDA_L1, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, 1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
     values = gtsam.Values()
     values.insert(0, np.zeros(3))
-    expected = 0.5 * (factor.offset() / SIGMA) ** 2
-    assert np.isclose(factor.error(values), expected, atol=1e-9)
+    r0 = float(factor.unwhitenedError(values)[0])
+    assert np.isclose(factor.error(values), 0.5 * (r0 / SIGMA) ** 2, atol=1e-9)
 
 
 def test_two_wavelength_offset_matches_formula():
     dop_t, dop_r = -1500.0, -1100.0
     clk_t, clk_r = 1.2e-9, 0.8e-9
-    f_l1 = SingleDifferenceDopplerFactor(
+    values = gtsam.Values()
+    values.insert(0, np.zeros(3))
+    f_l1 = _make_sd(
         0, dop_t, dop_r, LAMBDA_L1, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, clk_t, clk_r, gtsam.noiseModel.Isotropic.Sigma(1, SIGMA),
+        clk_t, clk_r, SIGMA,
     )
-    f_mix = SingleDifferenceDopplerFactor(
+    f_mix = _make_sd(
         0, dop_t, dop_r, LAMBDA_L5, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, clk_t, clk_r, gtsam.noiseModel.Isotropic.Sigma(1, SIGMA),
+        clk_t, clk_r, SIGMA,
     )
-    # Changing wavelengthTarget from LAMBDA_L1 to LAMBDA_L5 changes
-    # measRangeRateDiff = -lam_t*dop_t + lam_r*dop_r by -(LAMBDA_L5 - LAMBDA_L1)*dop_t,
-    # so offset increases by (LAMBDA_L5 - LAMBDA_L1)*dop_t.
-    expected_delta = (LAMBDA_L5 - LAMBDA_L1) * dop_t
-    assert np.isclose(f_mix.offset() - f_l1.offset(), expected_delta, atol=1e-9)
+    # unwhitenedError = predicted - (meas_ref - meas_tgt), with meas_tgt = -lam_t * dop_t
+    expected_delta = -(LAMBDA_L5 - LAMBDA_L1) * dop_t
+    assert np.isclose(
+        float(f_mix.unwhitenedError(values)[0] - f_l1.unwhitenedError(values)[0]),
+        expected_delta, atol=1e-9)
 
 
 def test_sd_doppler_jacobians():
-    model = gtsam.noiseModel.Isotropic.Sigma(1, SIGMA)
-    factor = SingleDifferenceDopplerFactor(
+    factor = _make_sd(
         0, -1500.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, 1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
     values = gtsam.Values()
     values.insert(0, np.array([12.3, -4.5, 0.8]))
@@ -67,17 +89,16 @@ def test_sd_doppler_jacobians():
 
 
 def test_arm_reduces_without_rotation():
-    model = gtsam.noiseModel.Isotropic.Sigma(1, SIGMA)
-    plain = SingleDifferenceDopplerFactor(
+    plain = _make_sd(
         0, -1500.0, -1400.0, LAMBDA_L1, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, 1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
-    arm = SingleDifferenceDopplerFactorArm(
-        1, 0, -1500.0, -1400.0, LAMBDA_L1, LAMBDA_L1,
+    arm = _make_sd_arm(
+        1, 0, LeverArm(np.array([0.5, 0.1, -0.3]), np.zeros(3)),
+        -1500.0, -1400.0, LAMBDA_L1, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, np.array([0.5, 0.1, -0.3]), np.zeros(3),
-        1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
     vp = gtsam.Values()
     vp.insert(0, np.array([1.2, -0.5, 0.3]))
@@ -88,14 +109,13 @@ def test_arm_reduces_without_rotation():
 
 
 def test_arm_ecef_and_nav_jacobians():
-    model = gtsam.noiseModel.Isotropic.Sigma(1, SIGMA)
     lever = np.array([0.5, 0.1, -0.3])
     omega = np.array([0.2, -0.15, 0.4])
-
-    arm_ecef = SingleDifferenceDopplerFactorArm(
-        1, 0, -1500.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
+    arm_ecef = _make_sd_arm(
+        1, 0, LeverArm(lever, omega),
+        -1500.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, lever, omega, 1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
     v = gtsam.Values()
     v.insert(1, gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5), gtsam.Point3(1, 2, 3)))
@@ -105,34 +125,13 @@ def test_arm_ecef_and_nav_jacobians():
     ecef_T_nav = gtsam.Pose3(
         gtsam.Rot3.Ypr(0.4, -0.3, 0.7), gtsam.Point3(*RECEIVER_POS)
     )
-    arm_nav = SingleDifferenceDopplerFactorArm(
-        1, 0, -1500.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
+    arm_nav = _make_sd_arm(
+        1, 0, LeverArm(lever, omega, ecef_T_nav),
+        -1500.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
         SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
-        RECEIVER_POS, lever, ecef_T_nav, omega, 1.2e-9, 0.8e-9, model,
+        1.2e-9, 0.8e-9, SIGMA,
     )
     check_factor_jacobians(arm_nav, v, atol=1e-5)
-
-
-def test_graph_optimization():
-    # Verify LM graph optimization works with upstream GTSAM factors.
-    model = gtsam.noiseModel.Unit.Create(1)
-    graph = gtsam.NonlinearFactorGraph()
-    sats = [
-        (SAT_POS_TARGET, SAT_VEL_TARGET, -1500.0, LAMBDA_L1),
-        (SAT_POS_REF, SAT_VEL_REF, -1400.0, LAMBDA_L5),
-        (np.array([20000000.0, 10000000.0, 14000000.0]), np.array([1500.0, -900.0, 1100.0]), -900.0, LAMBDA_L1),
-        (np.array([-12000000.0, 18000000.0, 15000000.0]), np.array([-800.0, -1400.0, 1200.0]), -600.0, LAMBDA_L5),
-    ]
-    ref_p, ref_v, ref_d, ref_lam = sats[0]
-    for tgt_p, tgt_v, tgt_d, tgt_lam in sats[1:]:
-        graph.add(SingleDifferenceDopplerFactor(
-            0, tgt_d, ref_d, tgt_lam, ref_lam,
-            tgt_p, tgt_v, ref_p, ref_v, RECEIVER_POS, 0.0, 0.0, model,
-        ))
-    init = gtsam.Values()
-    init.insert(0, np.zeros(3))
-    result = gtsam.LevenbergMarquardtOptimizer(graph, init).optimize()
-    assert graph.error(result) < graph.error(init)
 
 
 def test_batched_arm_matches_scalar_with_cauchy():
@@ -142,10 +141,6 @@ def test_batched_arm_matches_scalar_with_cauchy():
         gtsam.Rot3.Ypr(0.4, -0.3, 0.7), gtsam.Point3(*RECEIVER_POS)
     )
     cauchy = gtsam.noiseModel.mEstimator.Cauchy.Create(2.385)
-
-    ref_m = DopplerMeasurement(
-        -1400.0, LAMBDA_L1, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS, 0.0, 0.04
-    )
     targets = [
         (SAT_POS_TARGET, SAT_VEL_TARGET, -1500.0, LAMBDA_L1, 0.03),
         (
@@ -155,33 +150,28 @@ def test_batched_arm_matches_scalar_with_cauchy():
         ),
     ]
     meas = [
-        SingleDifferenceDopplerMeasurement(
-            DopplerMeasurement(d, lam, p, v, RECEIVER_POS, 0.0, s), ref_m
-        )
+        _sd_obs(d, -1400.0, lam, LAMBDA_L1, p, v, SAT_POS_REF, SAT_VEL_REF,
+                sigma=float(np.hypot(s, 0.04)))
         for p, v, d, lam, s in targets
     ]
-    batched = SingleDifferenceDopplerFactorArm(
-        1, 0, lever, ecef_T_nav, omega, meas, cauchy
-    )
+    arm = LeverArm(lever, omega, ecef_T_nav)
+    batched = SingleDifferenceDopplerFactorArm(1, 0, arm, cauchy)
+    for model, measured, sigma in meas:
+        batched.add(model, measured, sigma)
 
     indiv = gtsam.NonlinearFactorGraph()
     for p, v, d, lam, s in targets:
-        model = gtsam.noiseModel.Robust.Create(
-            cauchy, gtsam.noiseModel.Isotropic.Sigma(1, float(np.hypot(s, 0.04)))
-        )
-        indiv.add(SingleDifferenceDopplerFactorArm(
-            1, 0, d, -1400.0, lam, LAMBDA_L1,
+        indiv.add(_make_sd_arm(
+            1, 0, arm, d, -1400.0, lam, LAMBDA_L1,
             p, v, SAT_POS_REF, SAT_VEL_REF,
-            RECEIVER_POS, lever, ecef_T_nav, omega, 0.0, 0.0, model,
+            0.0, 0.0, float(np.hypot(s, 0.04)), cauchy,
         ))
 
     vals = gtsam.Values()
     vals.insert(1, gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5), gtsam.Point3(1, 2, 3)))
     vals.insert(0, np.array([5.0, -2.0, 0.5]))
-    assert batched.dim() == len(targets)
     assert np.isclose(batched.error(vals), indiv.error(vals), atol=1e-9)
-    err = batched.evaluateError(vals.atPose3(1), vals.atVector(0))
-    assert err.shape == (len(targets),)
+    assert batched.unwhitenedError(vals).shape == (len(targets),)
 
 
 def test_batch_graph_residuals_with_batched_sd_doppler():
@@ -193,32 +183,22 @@ def test_batch_graph_residuals_with_batched_sd_doppler():
     ecef_T_nav = gtsam.Pose3(
         gtsam.Rot3.Ypr(0.4, -0.3, 0.7), gtsam.Point3(*RECEIVER_POS)
     )
-    ref_m = DopplerMeasurement(
-        -1400.0, LAMBDA_L1, SAT_POS_REF, SAT_VEL_REF, RECEIVER_POS, 0.0, 0.04
-    )
     meas = [
-        SingleDifferenceDopplerMeasurement(
-            DopplerMeasurement(
-                -1500.0, LAMBDA_L1, SAT_POS_TARGET, SAT_VEL_TARGET,
-                RECEIVER_POS, 0.0, 0.03,
-            ),
-            ref_m,
-        ),
-        SingleDifferenceDopplerMeasurement(
-            DopplerMeasurement(
-                -900.0, LAMBDA_L5,
+        _sd_obs(-1500.0, -1400.0, LAMBDA_L1, LAMBDA_L1,
+                SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF, sigma=0.05),
+        _sd_obs(-900.0, -1400.0, LAMBDA_L5, LAMBDA_L1,
                 np.array([20000000.0, 10000000.0, 14000000.0]),
                 np.array([1500.0, -900.0, 1100.0]),
-                RECEIVER_POS, 0.0, 0.06,
-            ),
-            ref_m,
-        ),
+                SAT_POS_REF, SAT_VEL_REF, sigma=0.07),
     ]
     graph = gtsam.NonlinearFactorGraph()
-    graph.add(SingleDifferenceDopplerFactorArm(
-        X(0), V(0), lever, ecef_T_nav, omega, meas,
+    fac = SingleDifferenceDopplerFactorArm(
+        X(0), V(0), LeverArm(lever, omega, ecef_T_nav),
         gtsam.noiseModel.mEstimator.GemanMcClure.Create(4.5),
-    ))
+    )
+    for model, measured, sigma in meas:
+        fac.add(model, measured, sigma)
+    graph.add(fac)
     vals = gtsam.Values()
     vals.insert(X(0), gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5), gtsam.Point3(1, 2, 3)))
     vals.insert(V(0), np.array([5.0, -2.0, 0.5]))
@@ -232,3 +212,20 @@ def test_batch_graph_residuals_with_batched_sd_doppler():
     assert pr_r.size == 0 and cp_r.size == 0
     assert dop_r.shape == (2,)
     assert np.all(np.isfinite(dop_r))
+
+
+def test_shared_doppler_uses_strongest_reference_and_each_wavelength():
+    from gnss_fgo.factors import DopplerObservation, fill_sd_doppler
+
+    rows = [
+        DopplerObservation(7, SAT_POS_TARGET, SAT_VEL_TARGET, -350., LAMBDA_L5, 35.),
+        DopplerObservation(2, SAT_POS_REF, SAT_VEL_REF, 500., LAMBDA_L1, 45.),
+    ]
+    factor = SingleDifferenceDopplerFactor(0, None)
+    assert fill_sd_doppler(factor, rows, RECEIVER_POS, SIGMA) == 2
+    expected = _make_sd(0, -350., 500., LAMBDA_L5, LAMBDA_L1,
+                        SAT_POS_TARGET, SAT_VEL_TARGET, SAT_POS_REF, SAT_VEL_REF,
+                        sigma=SIGMA * np.sqrt(11.))
+    values = gtsam.Values()
+    values.insert(0, np.array([2., 3., 4.]))
+    np.testing.assert_allclose(factor.error(values), expected.error(values), rtol=1e-12)

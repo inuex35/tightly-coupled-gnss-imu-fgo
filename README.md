@@ -4,7 +4,7 @@
 
 **Open-source tightly-coupled GNSS RTK + IMU factor-graph optimization**
 
-*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · ~2.5k LOC Python*
+*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · Python*
 
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
@@ -16,7 +16,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## What's inside
 
-- **RTK**: Double-differenced pseudorange & carrier-phase factors with robust noise
+- **RTK**: Clock projection for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
 - **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
@@ -24,7 +24,7 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## Results
 
-Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default settings:
+These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the migration to reference-free code and phase processing.
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
 
@@ -58,6 +58,16 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 ## Quick start
 
+This repository is Python-only. It uses upstream GTSAM factors directly.
+There is no local C++ extension or `_extra_factors` build step.
+
+GLONASS needs the satellite-difference Python bindings from
+[GTSAM #3034](https://github.com/borglab/gtsam/pull/3034).
+The `gtsam-develop` wheel `4.3.2.dev202612200429` predates those bindings.
+If PyPI still serves that version, [CI](.github/workflows/ci.yml) uses the
+[upstream Linux x86_64 wheel for Python 3.12](https://github.com/borglab/gtsam/actions/runs/51396602992)
+from December 23. See the CI workflow for the download command and SHA-256.
+
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
 ```bash
@@ -65,12 +75,20 @@ pixi install
 pixi run install-py
 ```
 
-Or with `uv` (requires `g++`, `cmake`, and `libboost-dev`):
+Or with `uv` on Ubuntu 24.04. The `cssrlib` dependency in `pyproject.toml`
+builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 
 ```bash
-uv venv && source .venv/bin/activate
-uv pip install gtsam-develop scikit-build-core ninja
-uv pip install --no-build-isolation -e .
+sudo apt-get install -y build-essential libeigen3-dev
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'  # or the downloaded wheel
+uv pip install -e .
+```
+
+Verify the GLONASS bindings in the active environment (use `pixi run python` with pixi):
+
+```bash
+python -c "from gtsam import SatelliteDifferencePseudorangeFactor, SatelliteDifferencePseudorangeFactorArm, SatelliteDifferenceCarrierPhaseFactor, SatelliteDifferenceCarrierPhaseFactorArm"
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
@@ -89,7 +107,24 @@ meas = prepare("rover.obs", "base.obs", "base.nav")
 res = run_batch(meas, load_imu_csv("imu.csv"))  # res["tc_fix"], res["fix"]
 ```
 
+Batch cache version 2 stores one row per satellite and signal. Older pair-based
+caches lack individual signal weights and GLONASS channels. Set `CACHE` to a new
+path to regenerate observations from RINEX. The output `cp_res` contains one
+projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
+
 ## Architecture
+
+The GNSS frontend supplies per-satellite wavelengths. Both pipelines use
+GTSAM clock projection per constellation and frequency. For GLONASS, they link
+channel corrections to separate code and phase IFB slopes per band with a
+0.1 mm constraint standard deviation.
+`AmbiguityGraph` supplies the integer cycle basis. Batch AR projects selected
+arc covariances onto these cycles and merges consistent integer constraints
+across epochs. A batch FIX requires at least four independent differences
+and four satellites. The residual spread within each resolved component must
+be at most 5 cm. GLONASS ambiguities remain float. Doppler still uses explicit
+satellite differences in both pipelines.
+
 
 Flat module layout under `src/gnss_fgo/`:
 

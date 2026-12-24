@@ -18,13 +18,17 @@ def _build_pose3_ddcp_problem():
 
     fg = amb_graph.cutSpaceFactors(1.0)
     fg.addPriorPose3(kx, pose_prior, gtsam.noiseModel.Isotropic.Sigma(6, 0.05))
-    fg.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        kx, k0, k1, 0.19 * 100.0, 0.0, 0.19 * 103.0, 0.0,
-        gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(1.5e7, 0.0, 1.5e7),
-        gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(1.5e7, 0.0, 1.5e7),
-        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.Point3(0.0, 0.0, 0.0),
-        gtsam.noiseModel.Isotropic.Sigma(1, 0.005),
-    ))
+    dd = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+        kx, gtsam.gnss.LeverArm(gtsam.Point3(0.0, 0.0, 0.0)))
+    sig_sd = 0.005 / np.sqrt(2.0)
+    origin = gtsam.Point3(0.0, 0.0, 0.0)
+    dd.add(k0, gtsam.gnss.DifferencedCarrierPhase(
+        0.19, origin, gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 0.0, 2.0e7)),
+        0.19 * 100.0, sig_sd)
+    dd.add(k1, gtsam.gnss.DifferencedCarrierPhase(
+        0.19, origin, gtsam.Point3(1.5e7, 0.0, 1.5e7), gtsam.Point3(1.5e7, 0.0, 1.5e7)),
+        0.19 * 103.0, sig_sd)
+    fg.add(dd)
     init = gtsam.Values()
     init.insert(kx, pose_prior)
     init.insert(k0, 0.0)
@@ -93,13 +97,17 @@ def test_isam2_large_unrelinearized_delta_uses_linearization_tangent_space():
     fg.addPriorPose3(
         kx, pose_target,
         gtsam.noiseModel.Diagonal.Sigmas(np.array([0.5, 0.01, 0.01, 1e-4, 1e-4, 1e-4])))
-    fg.add(gtsam.DoubleDifferenceCarrierPhaseFactorArm(
-        kx, k0, k1, 0.0, 0.0, 0.19 * 1.0, 0.0,
-        gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 2.0e7, 0.0),
-        gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 2.0e7, 0.0),
-        gtsam.Point3(0.0, 0.0, 0.0), 0.19, gtsam.Point3(0.0, 0.0, 0.3),
-        gtsam.noiseModel.Isotropic.Sigma(1, 0.002),
-    ))
+    dd = gtsam.DoubleDifferenceCarrierPhaseFactorArm(
+        kx, gtsam.gnss.LeverArm(gtsam.Point3(0.0, 0.0, 0.3)))
+    sig_sd = 0.002 / np.sqrt(2.0)
+    origin = gtsam.Point3(0.0, 0.0, 0.0)
+    dd.add(k0, gtsam.gnss.DifferencedCarrierPhase(
+        0.19, origin, gtsam.Point3(0.0, 0.0, 2.0e7), gtsam.Point3(0.0, 0.0, 2.0e7)),
+        0.0, sig_sd)
+    dd.add(k1, gtsam.gnss.DifferencedCarrierPhase(
+        0.19, origin, gtsam.Point3(0.0, 2.0e7, 0.0), gtsam.Point3(0.0, 2.0e7, 0.0)),
+        0.19 * 1.0, sig_sd)
+    fg.add(dd)
     fg.addPriorDouble(k1, 0.6, gtsam.noiseModel.Isotropic.Sigma(1, 0.5))
 
     init = gtsam.Values()

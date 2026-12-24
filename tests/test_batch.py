@@ -90,17 +90,13 @@ def test_lambda_parallel_matches_serial():
 
 def test_validate_fix_counts_unique_sats():
     from gnss_fgo.batch_ar import validate_fix
-    from gnss_fgo.batch_preparation import (
-        ARC_REF, ARC_TGT, EPOCH, N_DD_COLS, SATNO_REF, SATNO_TGT,
-    )
+    from gnss_fgo.batch_preparation import ARC, N_COLS, SAT
 
-    rows = np.zeros((3, N_DD_COLS))
-    for i, st in enumerate([2, 3, 4]):
-        rows[i, EPOCH] = 0
-        rows[i, ARC_REF], rows[i, ARC_TGT] = 10, 11 + i
-        rows[i, SATNO_REF], rows[i, SATNO_TGT] = 1, st
+    rows = np.zeros((4, N_COLS))
+    rows[:, ARC] = [10, 11, 12, 13]
+    rows[:, SAT] = [1, 2, 3, 4]
     accepted = [(10, 11 + i, 0) for i in range(3)]
-    cp_res = np.zeros(3)
+    cp_res = np.zeros(4)
 
     # 3 pairs sharing sat 1 -> 4 unique satellites {1, 2, 3, 4}
     fix4, _, _ = validate_fix(rows, accepted, cp_res, 1, fix_min_pairs=3, fix_min_sats=4)
@@ -118,3 +114,64 @@ def test_batch_config_shares_tc_env(monkeypatch):
     assert np.isclose(cfg.tc.acc_noise, 2.89e-3)
     assert np.isclose(cfg.sig_cp, cfg.tc.err_a)
     assert np.isclose(cfg.sig_pr, cfg.tc.err_a * cfg.tc.err_eratio_pr)
+
+
+def test_seed_ambiguities_from_float_measurement_rows():
+    import gtsam
+    from gnss_fgo import batch_graph as bg, batch_preparation as bp
+
+    rows = np.zeros((2, bp.N_COLS))
+    rows[:, bp.LAM] = 0.25
+    rows[:, bp.ARC] = [7, 8]
+    rows[:, bp.PHASE] = [11, 15]
+    rows[:, bp.CODE] = [10, 13]
+    graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
+    bg.add_ambiguities(graph, values, rows, 30.)
+    assert graph.size() == 2
+    assert values.atDouble(bg.N(7)) == 4
+    assert values.atDouble(bg.N(8)) == 8
+
+
+def test_batch_cycles_separate_bands_and_skip_code_only_and_glonass():
+    from cssrlib.gnss import uGNSS
+    from gnss_fgo import batch_preparation as bp
+
+    rows = np.zeros((8, bp.N_COLS))
+    rows[:, bp.SYSTEM] = [uGNSS.GPS] * 6 + [uGNSS.GLO] * 2
+    rows[:, bp.FREQ] = [0, 0, 0, 0, 1, 1, 0, 0]
+    rows[:, bp.ARC] = [8, 2, 5, -1, 9, 3, 4, 7]
+    pairs, arcs = ils.group_epochs(rows)[0]
+    assert list(arcs) == [2, 3, 5, 8, 9]
+    assert len(pairs) == 3
+    assert all(set(pair) <= {8, 2, 5} or set(pair) == {9, 3} for pair in pairs)
+
+
+def test_fix_uses_resolved_component_spread():
+    from gnss_fgo import batch_preparation as bp
+
+    rows = np.zeros((6, bp.N_COLS))
+    rows[:, bp.ARC] = np.arange(6)
+    rows[:, bp.SAT] = np.arange(6)
+    accepted = [(0, i, 0) for i in range(1, 5)]
+    errors = np.array([0., .03, -.03, 0., 0., 100.])
+    fix, rejected, worst = ils.validate_fix(rows, accepted, errors, 1)
+    assert not fix[0] and rejected[0] and np.isclose(worst[0], .06)
+    fix, _, _ = ils.validate_fix(rows, accepted, errors / 2, 1)
+    assert fix[0]
+
+
+def test_cache_version_and_empty_ar(tmp_path):
+    import pytest
+    from gnss_fgo import batch_preparation as bp
+
+    path = tmp_path / "cache.npz"
+    np.savez(path, rows=np.empty((0, 28)))
+    with pytest.raises(ValueError, match="Rebuild"):
+        bp.load(path)
+    data = dict(rows=np.empty((0, bp.N_COLS)), dop=np.empty((0, bp.N_DOP_COLS)),
+                tow=np.arange(2), rb=np.ones(3), pos0=np.zeros(3))
+    bp.save(path, data)
+    loaded = bp.load(path)
+    for key, value in data.items():
+        np.testing.assert_array_equal(loaded[key], value)
+    assert ils.resolve(ils.group_epochs(loaded["rows"]), None, {})[-1]["ratio_pass"] == 0

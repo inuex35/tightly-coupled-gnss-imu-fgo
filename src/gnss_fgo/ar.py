@@ -7,9 +7,8 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import sat2prn, uGNSS
 
-from .factors import pick_ref_sat
 from .manifold_ar import ManifoldAmbiguityConditioner
-from .utils import huber_noise, sorted_amb_items
+from .utils import huber_noise
 
 _log = logging.getLogger(__name__)
 
@@ -40,50 +39,37 @@ def ffrt_ratio_threshold(nb: int, p0: float = _FFRT_P0,
     return float(np.clip(th, thresar_min, thresar_max))
 
 
-def double_difference(keys, elevations, snr=None, el_mask=0.0):
-    """Pick a reference per (constellation, frequency) and pair the rest."""
-    snr_map = snr or {}
-    by_group = {}
-    for sat, freq in keys:
-        if elevations.get(int(sat), -np.inf) < el_mask:
-            continue
-        by_group.setdefault((sat2prn(int(sat))[0], int(freq)), []).append((int(sat), int(freq)))
-    pairs = []
-    for group in sorted(by_group):
-        members = sorted(by_group[group])
-        if len(members) < 2:
-            continue
-        ref = pick_ref_sat(
-            members, sat_of=lambda k: k[0],
-            el_of=lambda k: elevations.get(k[0], 0.0),
-            snr_of=lambda k: snr_map.get(k[0], 0.0), exclude_bds_geo=False)
-        pairs.extend((ref, key) for key in members if key != ref)
-    return pairs
+def _ambiguity_bands(keys, elevations, el_mask):
+    """One parallel-edge group per constellation and frequency, no pivot selection."""
+    bands = {}
+    for sat, freq in sorted(keys):
+        system = sat2prn(int(sat))[0]
+        if system != uGNSS.GLO and elevations.get(sat, -np.inf) >= el_mask:
+            bands.setdefault((system, freq), []).append((sat, freq))
+    return [members for members in bands.values() if len(members) >= 2]
 
 
-def _hold_fixed_dd(tc, amb_dict, pairs, dd_fixed):
-    """Feed full-AR DD integer constraints (N_ref - N_tgt = dd_fixed) back into the smoother."""
-    if dd_fixed is None:
-        return
-    key_of = dict(sorted_amb_items(amb_dict))
-    est = tc.isam2.calculateEstimate()
-    items = [
-        (key_of[tgt], key_of[ref], float(round(b_val)))
-        for (ref, tgt), b_val in zip(pairs, dd_fixed)
-        if ref in key_of and tgt in key_of
-        and est.exists(key_of[ref]) and est.exists(key_of[tgt])
-    ]
-    if not items:
-        return
-    if hasattr(tc, "_pending_hold_factors"):
-        tc._pending_hold_factors.extend(items)
-        return
-    hold_graph = gtsam.NonlinearFactorGraph()
-    noise = huber_noise(_SIGMA_HOLD_CYC)
-    for kt, kr, b_val in items:
-        hold_graph.add(gtsam.BetweenFactorDouble(kt, kr, b_val, noise))
-    tc.isam2.update(hold_graph, gtsam.Values(),
-                    gtsam.FixedLagSmootherKeyTimestampMap())
+def ambiguity_graph(bands):
+    """Represent each receiver-differenced ambiguity by one parallel edge."""
+    return gtsam.AmbiguityGraph([gtsam.AmbiguityEdge(0, 0, band, key)
+                                 for band, keys in enumerate(bands) for key in keys])
+
+
+def cycle_indices(basis):
+    """Return the negative and positive edge columns for each two-edge cycle."""
+    neg, pos = basis.argmin(axis=1), basis.argmax(axis=1)
+    rows = np.arange(len(basis))
+    if (np.count_nonzero(basis) != 2 * len(basis) or
+            np.any(basis[rows, neg] != -1) or np.any(basis[rows, pos] != 1)):
+        raise ValueError("Expected two-edge ambiguity cycles")
+    return neg, pos
+
+
+def _hold_constraints(cond, integers):
+    """BetweenFactorDouble(a, b, n) enforces b - a = n."""
+    keys = cond.edge_keys
+    neg, pos = cycle_indices(cond.cycle_basis)
+    return [(keys[i], keys[j], float(n)) for i, j, n in zip(neg, pos, integers, strict=True)]
 
 
 def _sat_map(sat_list, values, fallback_fn):
@@ -94,63 +80,46 @@ def _sat_map(sat_list, values, fallback_fn):
     return {int(s): float(fallback_fn(int(s))) for s in sat_list}
 
 
-def _build_ambiguity_graph(tc, sat_list, amb_dict, el=None, snr=None,
-                           visible_sat_freqs=None, seeded_sat_freqs=None):
-    """Build gtsam.AmbiguityGraph (one parallel-edge band per ref) and DD pairs."""
+def _build_ambiguity_graph(tc, sat_list, amb_dict, el, visible_sat_freqs, seeded_sat_freqs):
     smoother = tc.isam2
-    isam2 = None if smoother is None else smoother.getISAM2()
-    if isam2 is None:
+    if smoother is None:
         return None
     est = smoother.calculateEstimate()
-
-    key_of = dict(sorted_amb_items(amb_dict))
-    present, seeded, cp_vis = {int(s) for s in sat_list}, seeded_sat_freqs or set(), visible_sat_freqs or set()
-    keys = [
-        (int(s), int(f)) for (s, f), k in key_of.items()
-        if int(s) in present and est.exists(k)
-        and sat2prn(int(s))[0] != uGNSS.GLO
-        and (s, f) not in seeded
-        and (not cp_vis or (int(s), int(f)) in cp_vis)
-    ]
-    if len(keys) < 2:
-        return None
-
+    present = set(sat_list)
     elev = _sat_map(sat_list, el, lambda s: tc.nav.el[s - 1])
-    snr_dict = _sat_map(sat_list, snr, lambda _: 0.0)
-    pairs = double_difference(keys, elev, snr_dict, el_mask=float(tc.nav.elmaskar))
+    keys = [sf for sf, key in amb_dict.items()
+            if sf[0] in present and est.exists(key)
+            and (visible_sat_freqs is None or sf in visible_sat_freqs)
+            and (not seeded_sat_freqs or sf not in seeded_sat_freqs)]
+    bands = _ambiguity_bands(keys, elev, float(tc.nav.elmaskar))
+    if len({s for group in bands for s, _ in group}) < _MIN_SATS:
+        return None
+    graph = ambiguity_graph([[amb_dict[sf] for sf in group] for group in bands])
+    return smoother.getISAM2(), est, graph
 
-    edges, band_of = [], {}
-    for ref, tgt in pairs:
-        if ref not in band_of:
-            band_of[ref] = len(band_of)
-            edges.append(gtsam.AmbiguityEdge(0, 0, band_of[ref], key_of[ref]))
-        edges.append(gtsam.AmbiguityEdge(0, 0, band_of[ref], key_of[tgt]))
-    return isam2, est, gtsam.AmbiguityGraph(edges), pairs
 
-
-def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
+def _resolve(tc, sat_list, amb_dict, key_pose, el=None,
              visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False):
     """Run GTSAM Z-space PAR on ISAM2 with Pose3 target. Returns (n_fixed, fixed_pos)."""
     if key_pose is None:
         return 0, None
     built = _build_ambiguity_graph(
-        tc, sat_list, amb_dict, el=el, snr=snr,
+        tc, sat_list, amb_dict, el=el,
         visible_sat_freqs=visible_sat_freqs, seeded_sat_freqs=seeded_sat_freqs)
     if built is None:
         return 0, None
-    isam2, est, amb_graph, pairs = built
-    if not est.exists(key_pose):
-        return 0, None
-    if len(pairs) < _MIN_FIX or len({s for p in pairs for s, _ in p}) < _MIN_SATS:
+    isam2, est, amb_graph = built
+    cond = ManifoldAmbiguityConditioner(amb_graph)
+    n_cycles = len(cond.cycle_basis)
+    if not est.exists(key_pose) or n_cycles < _MIN_FIX:
         return 0, None
 
     params = gtsam.GnssPartialAmbiguityParams(
         _PAR_P0 if allow_partial else 0.0, _FFRT_MAX_RATIO,
-        _MIN_FIX if allow_partial else len(pairs), gtsam.LatticeReduction.MLAMBDA)
+        _MIN_FIX if allow_partial else n_cycles, gtsam.LatticeReduction.MLAMBDA)
     params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(
         nb, p0=_FFRT_P0, thresar_min=_FFRT_MIN_RATIO, thresar_max=_FFRT_MAX_RATIO)
 
-    cond = ManifoldAmbiguityConditioner(amb_graph)
     try:
         res = cond.resolve_partial(isam2, est, [key_pose], params)
     except (RuntimeError, IndexError, ValueError):
@@ -173,20 +142,27 @@ def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
     fixed_pos = pose_to_ant_ecef(res.target_values.atPose3(key_pose))
 
     if tc.nav.armode >= 2 and res.num_fixed == res.num_total:
-        # Cycle rows are N_tgt - N_ref; negate for BetweenFactorDouble(kt, kr, N_ref - N_tgt).
-        u_fixed = np.rint(np.linalg.solve(res.z_transform, res.fixed_z))
-        _hold_fixed_dd(tc, amb_dict, pairs, -u_fixed)
+        integers = np.rint(np.linalg.solve(res.z_transform, res.fixed_z))
+        holds = _hold_constraints(cond, integers)
+        if hasattr(tc, "_pending_hold_factors"):
+            tc._pending_hold_factors.extend(holds)
+        else:
+            graph = gtsam.NonlinearFactorGraph()
+            noise = huber_noise(_SIGMA_HOLD_CYC)
+            for a, b, n in holds:
+                graph.add(gtsam.BetweenFactorDouble(a, b, n, noise))
+            tc.isam2.update(graph, gtsam.Values(), gtsam.FixedLagSmootherKeyTimestampMap())
     return int(res.num_fixed), fixed_pos
 
 
-def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
+def run_ar(tc, sat, el, amb_dict, key_pose=None,
            visible_sat_freqs=None, seeded_sat_freqs=None):
     """Run GTSAM Z-space PAR (full fix with partial-AR fallback). Returns (n_fixed, fixed_pos)."""
     if tc.nav.armode == 0:
         return 0, None
     try:
         n_fixed, fixed_pos = _resolve(
-            tc, [int(x) for x in sat], amb_dict, key_pose, el=el, snr=snr,
+            tc, [int(x) for x in sat], amb_dict, key_pose, el=el,
             visible_sat_freqs=visible_sat_freqs,
             seeded_sat_freqs=seeded_sat_freqs, allow_partial=True)
     except Exception as ex:

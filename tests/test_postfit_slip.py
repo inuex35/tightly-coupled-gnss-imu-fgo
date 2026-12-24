@@ -14,7 +14,7 @@ class _Factor:
         self.res = res
 
     def unwhitenedError(self, _est):
-        return np.array([self.res])
+        return np.array(self.res) / SIG
 
 
 def _tc():
@@ -24,8 +24,22 @@ def _tc():
     return tc
 
 
-def _cp(res_by_sat, ref=1):
-    return [(ref, s, 0, LAM, SIG, _Factor(r)) for s, r in res_by_sat.items()]
+def _cp(res_by_sat):
+    residuals = {1: 0., **res_by_sat}
+    rows = [(sat, SIG) for sat in residuals]
+    return [(_Factor(list(residuals.values())), 0, LAM, rows)]
+
+
+def test_two_satellites_are_ambiguous():
+    assert detect_postfit_slips(_tc(), None, _cp({2: LAM})) == (set(), set())
+
+
+def test_gap_breaks_jump_confirmation():
+    tc = _tc()
+    cp = _cp({2: LAM, 3: 0., 4: 0.})
+    detect_postfit_slips(tc, None, cp)
+    detect_postfit_slips(tc, None, [])
+    assert detect_postfit_slips(tc, None, cp) == ({(2, 0)}, set())
 
 
 def test_integer_jump_accepts_whole_cycles_only():
@@ -50,7 +64,7 @@ def test_same_jump_twice_resets_target_arc():
     assert tc._sat_states.get(2, 0).amb_key is None
 
 
-def test_common_jump_blames_reference():
+def test_common_offset_leaves_one_outlier():
     tc = _tc()
     cp = _cp({2: LAM, 3: LAM, 4: LAM})
     detect_postfit_slips(tc, None, cp)
