@@ -15,7 +15,7 @@ from gtsam import (
 
 from .batch_preparation import (
     ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SAT, D_SATPOS, D_SATVEL,
-    D_SNR, EPOCH, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
+    D_SNR, FREQ, LAM, PHASE, SAT_BASE, SAT_ROVER, SYSTEM, WEIGHT, observation_groups,
 )
 from .factors import (
     DopplerObservation, add_code, add_correction, add_phase, correction_key,
