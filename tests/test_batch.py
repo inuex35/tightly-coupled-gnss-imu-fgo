@@ -67,25 +67,25 @@ def _lambda_case():
 
 def test_lambda_known_answer():
     a, Q = _lambda_case()
-    best, _, s, info = ils.lambda_batch([a], [Q], workers=1)
-    assert list(best[0]) == [5, 3, 4]
-    assert s[0, 1] >= s[0, 0] and info[0] == 0
+    keep, best, ratio = ils._solve_partial_one(a, Q, min_pairs=3, ratio_min=1.)
+    assert list(keep) == [0, 1, 2]
+    assert list(best) == [5, 3, 4] and ratio >= 1.
 
 
 def test_lambda_parallel_matches_serial():
     rng = np.random.default_rng(1)
-    ahats, Qs = [], []
-    for i in range(300):   # above the pool threshold
-        n = 3 + i % 15
+    probs = []
+    for i in range(300):  # above the pool threshold
+        n = 4 + i % 15
         A = rng.normal(size=(n, n))
-        Qs.append(A @ A.T * 0.05 + np.eye(n) * 0.01)
-        ahats.append(rng.normal(size=n) * 20)
-    b1, _, s1, i1 = ils.lambda_batch(ahats, Qs, workers=1)
-    b2, _, s2, i2 = ils.lambda_batch(ahats, Qs, workers=2)
-    assert np.all(i1 == 0) and np.all(i2 == 0)
-    for x, y in zip(b1, b2):
-        assert list(x) == list(y)
-    np.testing.assert_allclose(s1, s2)
+        Q = A @ A.T * 0.05 + np.eye(n) * 0.01
+        probs.append((i, None, rng.normal(size=n) * 20, Q))
+    serial = ils._solve_epochs(probs, 1, 4, None)
+    parallel = ils._solve_epochs(probs, 2, 4, None)
+    assert any(keep is not None for keep, _, _ in serial)
+    for x, y in zip(serial, parallel, strict=True):
+        for left, right in zip(x, y, strict=True):
+            np.testing.assert_equal(left, right)
 
 
 def test_validate_fix_counts_unique_sats():

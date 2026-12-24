@@ -23,7 +23,7 @@ from .factors import (
 )
 from .utils import (
     HUBER_K, enu_frame,
-    integrate_imu_segment, make_imu_params,
+    integrate_imu_segment,
 )
 
 # Fixed batch graph / GNC-GM algorithm constants (not user tunables)
@@ -157,15 +157,6 @@ TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 2, "l": 1, "g": 1, "c": 1}
 MOUNT = gtsam.symbol("m", 0)
 
 
-def imu_params(cfg):
-    return make_imu_params(
-        accel_noise=cfg.tc.acc_noise,
-        gyro_noise=cfg.tc.gyro_noise,
-        accel_bias_sigma=cfg.tc.acc_bias_rw,
-        gyro_bias_sigma=cfg.tc.gyro_bias_rw,
-    )
-
-
 def initial_trajectory(ant_ecef, tow, R_enu2ecef, rb, lever):
     """Body poses / ENU velocities / speed from GNSS antenna positions."""
     ant = (ant_ecef - rb) @ R_enu2ecef
@@ -200,7 +191,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
     still = t_imu < tow[np.argmax(speed > 0.3)] - 1.0
     bg0 = gyr[still].mean(axis=0) if still.sum() > 100 else np.zeros(3)
     bias0 = gtsam.imuBias.ConstantBias(np.zeros(3), bg0)
-    params = imu_params(cfg)
+    params = cfg.tc.imu_params()
     n_ep = len(tow)
     graph, init = gtsam.NonlinearFactorGraph(), gtsam.Values()
     nhc_noise = gtsam.noiseModel.Diagonal.Sigmas(

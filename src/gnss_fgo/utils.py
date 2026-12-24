@@ -1,41 +1,14 @@
-"""Shared helpers (geometry/rotations, IMU, RINEX signal autodetect, env parsing)."""
+"""Shared helpers (geometry/rotations, IMU, RINEX signal autodetect)."""
 
 from __future__ import annotations
 
 import math
-import os
 from typing import List, Tuple
 
 import gtsam
 import numpy as np
 import cssrlib.rinex as rn
 from cssrlib.gnss import Nav, rSigRnx, ecef2pos, sat2prn, uGNSS, uTYP
-
-
-# ── Env parsing ───────────────────────────────────────────────────────
-
-def env_float(name: str, default) -> float:
-    """Float env var with a default."""
-    raw = os.environ.get(name, str(default))
-    try:
-        return float(raw)
-    except ValueError:
-        raise ValueError(f'{name}={raw!r} is not a float') from None
-
-
-def env_int(name: str, default) -> int:
-    """Int env var with a default."""
-    raw = os.environ.get(name, str(default))
-    try:
-        return int(raw)
-    except ValueError:
-        raise ValueError(f'{name}={raw!r} is not an int') from None
-
-
-def env_vector(name: str, default: str) -> np.ndarray:
-    """Comma-separated float env var; one value is broadcast to 3 axes."""
-    v = np.array([float(x) for x in os.environ.get(name, default).split(",")])
-    return np.repeat(v, 3) if v.size == 1 else v
 
 
 # ── Geometry & coordinate helpers ─────────────────────────────────────
@@ -88,11 +61,7 @@ def load_imu_csv(path: str, as_arrays: bool = False):
 def get_wavelengths(obs_sd, sat: int, glo_ch: dict | None = None) -> List[float]:
     """Carrier-phase wavelengths [m] for one satellite, indexed by frequency."""
     sys_i, _ = sat2prn(sat)
-    if sys_i not in obs_sd.sig:
-        return []
-    if uTYP.L not in obs_sd.sig[sys_i]:
-        return []
-    sigs = obs_sd.sig[sys_i][uTYP.L]
+    sigs = obs_sd.sig.get(sys_i, {}).get(uTYP.L, ())
     if sys_i == uGNSS.GLO:
         ch_map = glo_ch or {}
         return [s.wavelength(ch_map.get(sat, 0)) for s in sigs]
@@ -271,24 +240,15 @@ def auto_detect_signals(
     strict_freq=True,
 ):
     """Build rover/base signal lists with matching (sys, typ, band) coverage."""
-    rov_systems = set(sig_map_rov.keys())
-    base_systems = set(sig_map_base.keys())
-    if systems is None:
-        systems = rov_systems & base_systems
-    else:
-        systems = set(systems) & rov_systems & base_systems
-
+    common = sig_map_rov.keys() & sig_map_base.keys()
+    if systems is not None:
+        common.intersection_update(systems)
     sigs, sigsb = [], []
-    for sys in sorted(systems):
+    for sys in sorted(common):
         rov_by_typ = {t: _group_by_band(sig_map_rov[sys], t) for t in required}
         base_by_typ = {t: _group_by_band(sig_map_base[sys], t) for t in required}
-        common_bands = set(rov_by_typ[required[0]].keys())
-        for t in required[1:]:
-            common_bands &= rov_by_typ[t].keys()
-        for t in required:
-            common_bands &= base_by_typ[t].keys()
-        if not common_bands:
-            continue
+        common_bands = set.intersection(*(set(bands) for bands in
+                                          (*rov_by_typ.values(), *base_by_typ.values())))
         if strict_freq and len(common_bands) < max_freq:
             continue
         ordered = [b for b in _BAND_PRIORITY if b in common_bands]
@@ -305,18 +265,9 @@ def auto_detect_signals_with_doppler(sig_map_rov, sig_map_base, max_freq=3, syst
     sigs, sigsb = auto_detect_signals(
         sig_map_rov, sig_map_base, max_freq=max_freq,
         required=(uTYP.C, uTYP.L, uTYP.S), systems=systems, strict_freq=False)
-    picks_by_sys = {}
-    for s in sigs:
-        if s.typ != uTYP.L:
-            continue
-        band = int(s.sig) // 100
-        bands = picks_by_sys.setdefault(s.sys, [])
-        if band not in bands:
-            bands.append(band)
-    for sys_id, bands in picks_by_sys.items():
-        rov_d = {int(s.sig) // 100: s for s in sig_map_rov.get(sys_id, {}).values()
-                 if s.typ == uTYP.D}
-        for band in bands:
-            if band in rov_d:
-                sigs.append(rov_d[band])
+    # Match Doppler to selected phase bands, retaining the last code on each band.
+    doppler = {(sig.sys, int(sig.sig) // 100): sig
+               for signals in sig_map_rov.values() for sig in signals.values() if sig.typ == uTYP.D}
+    bands = [(s.sys, int(s.sig) // 100) for s in sigs if s.typ == uTYP.L]
+    sigs.extend(doppler[band] for band in bands if band in doppler)
     return sigs, sigsb

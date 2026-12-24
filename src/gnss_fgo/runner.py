@@ -19,7 +19,6 @@ from .utils import (
     estimate_stationary_bias,
     euler_to_R_body2enu,
     huber_noise,
-    make_imu_params,
 )
 
 
@@ -135,12 +134,7 @@ def _pose0_world_prior_noise(pose0, rot_sigma, yaw_sigma=np.pi, pos_sigma=1e4):
 def _setup_epoch0(tc, obs, graph, values):
     """Initialize FixedLagSmoother and add epoch-0 priors for Pose(0), Vel(0), Bias(0)."""
     pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs)
-    tc.imu_params = make_imu_params(
-        accel_noise=tc.cfg.acc_noise,
-        gyro_noise=tc.cfg.gyro_noise,
-        accel_bias_sigma=tc.cfg.acc_bias_rw,
-        gyro_bias_sigma=tc.cfg.gyro_bias_rw,
-    )
+    tc.imu_params = tc.cfg.imu_params()
     params = gtsam.ISAM2Params()
     params.setFactorization(tc.cfg.factorization)
     params.setRelinearizeThreshold(0.01)

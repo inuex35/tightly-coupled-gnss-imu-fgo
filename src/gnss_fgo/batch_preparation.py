@@ -12,7 +12,7 @@ from cssrlib.rtk import rtkpos
 from .config import _TC_DEFAULTS
 from .factors import ReceiverRows, _is_bds_geo, sd_snr_weight, doppler_observation
 from .slip import detect_dop_slip, detect_gf_slip
-from .utils import SYSTEMS, get_wavelengths, open_rinex
+from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 
 
 # ── Row layout for batch measurement arrays ───────────────────────────
@@ -27,12 +27,6 @@ D_EPOCH, D_SAT, D_HZ, D_LAM, D_EL = 0, 1, 2, 3, 4
 D_SATPOS, D_SATVEL = slice(5, 8), slice(8, 11)
 D_SNR = 11
 N_DOP_COLS = 12
-
-
-def _up(pos_ecef):
-    llh = gn.ecef2pos(np.asarray(pos_ecef, float))
-    return np.array([np.cos(llh[0]) * np.cos(llh[1]),
-                     np.cos(llh[0]) * np.sin(llh[1]), np.sin(llh[0])])
 
 
 def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
@@ -62,7 +56,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     rtk = rtkpos(nav, dec.pos)
     pos0 = np.array(dec.pos, float)
     nav.x[0:3] = pos0
-    up = _up(pos0)
+    up = enu_frame(pos0)[0][:, 2]
 
     rows, dop, tow = [], [], []
     arc_of, last_used, last_gf, last_dop = {}, {}, {}, {}

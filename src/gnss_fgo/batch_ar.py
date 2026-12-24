@@ -17,49 +17,6 @@ from .batch_preparation import ARC, EPOCH, SAT, SYSTEM, observation_groups
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
 
-def _solve_one(a, Q):
-    try:
-        lat = gtsam.Lattice.FromCovariance(
-            np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
-        kres = lat.kClosestIntegers(np.asarray(a, float), 2)
-    except (np.linalg.LinAlgError, ValueError, RuntimeError):
-        n = len(a)
-        return np.zeros(n, int), np.zeros(n, int), np.zeros(2), -1
-    coords = np.rint(kres.coordinates).astype(int)
-    s = np.asarray(kres.squaredDistances, float)
-    return coords[0], coords[1], s[:2], 0
-
-
-def _solve_chunk(chunk):
-    return [_solve_one(a, Q) for a, Q in chunk]
-
-
-def _parallel_map(chunk_fn, items, workers=0):
-    """Run ``chunk_fn(chunk)`` serially or across worker processes."""
-    workers = workers or os.cpu_count() or 1
-    if workers <= 1 or len(items) < _MIN_PARALLEL:
-        return chunk_fn(items)
-    size = max(1, -(-len(items) // (4 * workers)))
-    chunks = [items[i:i + size] for i in range(0, len(items), size)]
-    with ProcessPoolExecutor(max_workers=workers) as ex:
-        return [r for part in ex.map(chunk_fn, chunks) for r in part]
-
-
-def lambda_batch(ahats, Qs, workers=0):
-    """Integer LS for each (ahat, Q).
-
-    Returns (best, second, s, info): best/second integer vectors per problem,
-    s (nprob, 2) squared residuals (ratio = s[:, 1] / s[:, 0]), info 0 = ok.
-    workers: processes to use; 0 = os.cpu_count(), 1 = serial.
-    """
-    out = _parallel_map(_solve_chunk, list(zip(ahats, Qs)), workers)
-    best = [o[0] for o in out]
-    second = [o[1] for o in out]
-    s = np.array([o[2] for o in out], dtype=float).reshape(-1, 2)
-    info = np.array([o[3] for o in out], dtype=np.int32)
-    return best, second, s, info
-
-
 # ── Selected inversion (Takahashi) along the time chain ───────────────
 
 def information_matrix(graph, values, dims):
@@ -297,24 +254,25 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_trials=8):
-    """Full LAMBDA, falling back to Z-space Partial AR (bootstrapped SR + FFRT)."""
+def _closest(lattice, a):
+    result = lattice.kClosestIntegers(np.asarray(a, float), 2)
+    first, second = result.squaredDistances[:2]
+    return np.rint(result.coordinates[0]).astype(int), float(second / max(first, 1e-12))
+
+
+def _solve_partial_one(a, Q, min_pairs=4, ratio_min=None, par_p0=0.995, max_trials=8):
+    """Reuse the full MLAMBDA lattice for Z-space partial AR on rejection."""
     n = len(a)
-    if n < min_pairs:
-        return None, None, 0.0
-    if not skip_full:
-        best, _, s, info = _solve_one(a, Q)
-        if info == 0:
-            ratio = float(s[1] / max(s[0], 1e-12))
-            if ratio >= ffrt_ratio_threshold(n):
-                return np.arange(n), best, ratio
-    if n <= min_pairs:
-        return None, None, 0.0
     try:
-        lat = gtsam.Lattice.FromCovariance(
-            np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
+        lat = gtsam.Lattice.FromCovariance(np.asarray(Q, float), gtsam.LatticeReduction.MLAMBDA)
+        best, ratio = _closest(lat, a)
+        threshold = ratio_min if ratio_min is not None else ffrt_ratio_threshold(n)
+        if ratio >= threshold:
+            return np.arange(n), best, ratio
+        if n <= min_pairs:
+            return None, None, 0.0
         iZt = np.rint(lat.unimodularTransform()).T
-        z = np.linalg.solve(iZt, np.asarray(a, float))
+        z = np.linalg.solve(iZt, a)
     except (np.linalg.LinAlgError, ValueError, RuntimeError):
         return None, None, 0.0
     kmax = n - min_pairs
@@ -330,52 +288,39 @@ def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_tri
         if len(keep) < min_pairs:
             return None, None, 0.0
         try:
-            kres = lat.reducedSuffix(k).kClosestIntegers(z[k:], 2)
+            zpar, ratio = _closest(lat.reducedSuffix(k), z[k:])
         except (np.linalg.LinAlgError, ValueError, RuntimeError):
             return None, None, 0.0
-        sq = np.asarray(kres.squaredDistances, dtype=float)
-        s0, s1 = float(sq[0]), float(sq[1])
-        ratio = float(s1 / max(s0, 1e-12))
         if ratio >= ffrt_ratio_threshold(n - k):
-            zpar = np.rint(kres.coordinates[0]).astype(float)
             best_keep = np.rint(iZt[keep, k:] @ zpar).astype(int)
             return keep, best_keep, ratio
         k += max(1, (kmax - k) // 4)
     return None, None, 0.0
 
 
-def _solve_partial_chunk(chunk):
-    return [_solve_partial_one(*item) for item in chunk]
+def _solve_epochs(probs, workers, min_pairs, ratio_min):
+    """Keep epoch order in both the serial and process-pool paths."""
+    workers = workers or os.cpu_count() or 1
+    tasks = [(a, Q, min_pairs, ratio_min) for _, _, a, Q in probs]
+    if workers <= 1 or len(tasks) < _MIN_PARALLEL:
+        return [_solve_partial_one(*task) for task in tasks]
+    size = -(-len(tasks) // (4 * workers))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_solve_partial_one, *zip(*tasks), chunksize=size))
 
 
 def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
     """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
     probs = dd_problems(groups, values, cov)
     stats = {"problems": len(probs), "ratio_pass": 0, "new": 0, "same": 0, "conflict": 0}
-    if not probs:
-        return [], [], set(), stats
-    best, _, s, info = lambda_batch([p[2] for p in probs], [p[3] for p in probs], workers)
-    ratio = np.where(info == 0, s[:, 1] / np.maximum(s[:, 0], 1e-12), 0.0)
-
-    cand = []
-    retry = []
-    for i, p in enumerate(probs):
-        nb = len(p[1])
-        thresh = ratio_min if ratio_min is not None else ffrt_ratio_threshold(nb)
-        if ratio[i] >= thresh:
-            cand.append((float(ratio[i]), p[0], p[1], best[i]))
-        elif nb > min_pairs:
-            retry.append((i, p[2], p[3]))
-
-    if retry:
-        tasks = [(a, Q, min_pairs, True) for _, a, Q in retry]
-        par_out = _parallel_map(_solve_partial_chunk, tasks, workers)
-        for (i, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
-            if keep is not None:
-                p = probs[i]
-                cand.append((p_rat, p[0], p[1][keep], p_best))
-
-    cand.sort(key=lambda c: -c[0])
+    solutions = _solve_epochs(probs, workers, min_pairs, ratio_min)
+    full, partial = [], []
+    for (k, pairs, _, _), (keep, best, ratio) in zip(probs, solutions, strict=True):
+        if keep is not None:
+            bucket = full if len(keep) == len(pairs) else partial
+            bucket.append((ratio, k, pairs[keep], best))
+    # Stable sort preserves full fixes ahead of partial fixes at equal ratios.
+    cand = sorted(full + partial, key=lambda c: -c[0])
     uf, accepted, sources, passed = ArcUnion(), [], [], set()
     for rat, k, pairs, ints in cand:
         trial = ArcUnion()
