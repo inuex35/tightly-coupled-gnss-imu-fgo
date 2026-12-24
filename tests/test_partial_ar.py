@@ -33,41 +33,35 @@ def _build_tc_isam(n_clean=6, n_noisy=3, seed=3, armode=2):
     isam2 = gtsam.ISAM2(isam_params)
     isam2.update(fg, init)
 
-    pushed = []
-
-    class SmootherProxy:
-        getISAM2 = lambda self: isam2
-        calculateEstimate = lambda self: isam2.calculateEstimate()
-        update = lambda self, graph, *_: pushed.append(graph)
-
     tc = SimpleNamespace(
-        isam2=SmootherProxy(),
+        isam2=SimpleNamespace(getISAM2=lambda: isam2),
+        _pending_hold_factors=[],
+        _last_estimate=isam2.calculateEstimate(),
+        _antenna_ecef=lambda pose: pose.translation(),
         nav=SimpleNamespace(armode=armode, elmaskar=0.0, x=np.zeros(3)),
-        R_enu2ecef=np.eye(3),
-        base_ecef=np.zeros(3),
     )
     el = [np.radians(60.0)] * len(keys)
-    return tc, keys, key_map, key_pose, el, pushed
+    return tc, keys, key_map, key_pose, el
 
 
 def test_partial_fix_accepts_the_clean_core_and_does_not_hold(monkeypatch):
-    tc, keys, key_map, key_pose, el, pushed = _build_tc_isam(n_clean=6, n_noisy=3, seed=3)
+    tc, keys, key_map, key_pose, el = _build_tc_isam(n_clean=6, n_noisy=3, seed=3)
     monkeypatch.setattr(ar, "_MIN_FIX", 4)
     n_fixed, fixed_pos = ar._resolve(
-        tc, [s for s, _ in keys], key_map, key_pose, el=el, allow_partial=True)
+        tc, [s for s, _ in keys], el, key_map, key_pose)
     assert 4 <= n_fixed < len(keys) - 1
     assert fixed_pos is not None
-    assert not pushed
+    assert not tc._pending_hold_factors
 
 
 def test_full_fix_holds_dd_constraints(monkeypatch):
-    tc, keys, key_map, key_pose, el, pushed = _build_tc_isam(n_clean=8, n_noisy=0, seed=3)
+    tc, keys, key_map, key_pose, el = _build_tc_isam(n_clean=8, n_noisy=0, seed=3)
     monkeypatch.setattr(ar, "_MIN_FIX", 4)
     n_fixed, fixed_pos = ar._resolve(
-        tc, [s for s, _ in keys], key_map, key_pose, el=el, allow_partial=True)
+        tc, [s for s, _ in keys], el, key_map, key_pose)
     assert n_fixed == len(keys) - 1
     assert fixed_pos is not None
-    assert len(pushed) == 1
+    assert len(tc._pending_hold_factors) == n_fixed
 
 
 def test_batch_partial_drops_highest_variance_pair():

@@ -1,26 +1,11 @@
-"""Every hand-written factor gets a numeric Jacobian check.
-
-Add one test per new factor — the checker in factor_check handles any
-variable layout. Tolerances: 2e-4 absorbs the first-order Sagnac term
-the analytic GNSS Jacobians deliberately keep.
-"""
+"""Numerical checks for the NHC and DD carrier phase bindings."""
 import numpy as np
 import gtsam
 
-from cssrlib.gnss import ecef2pos
+from gnss_fgo.utils import enu_frame
 from factor_check import check_factor_jacobians
 
 BASE = np.array([-3961905.0, 3348994.0, 3698212.0])
-
-
-def enu_frame(base):
-    lat, lon, _ = ecef2pos(base)
-    sl, cl = np.sin(lat), np.cos(lat)
-    sn, cn = np.sin(lon), np.cos(lon)
-    R = np.array([[-sn, -sl * cn, cl * cn],
-                  [cn, -sl * sn, cl * sn],
-                  [0, cl, sl]])
-    return gtsam.Pose3(gtsam.Rot3(R), gtsam.Point3(*base))
 
 
 def test_nhc_factor():
@@ -40,7 +25,7 @@ def test_cpp_ddcp_factor():
     sat_ref_b = gtsam.Point3(-15199970.0, 12000030.0, 18300030.0)
     sat_j_b = gtsam.Point3(4199975.0, 20999975.0, 15499975.0)
     base_pt = gtsam.Point3(*BASE)
-    arm = gtsam.gnss.LeverArm(gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE))
+    arm = gtsam.gnss.LeverArm(gtsam.Point3(0.31, 0.0, 0.55), enu_frame(BASE)[1])
     f = gtsam.DoubleDifferenceCarrierPhaseFactorArm(1, arm)
     f.add(2, gtsam.gnss.DifferencedCarrierPhase(0.1903, base_pt, sat_ref_b, sat_ref),
           21000000.1 - 21000100.2, 0.01 / np.sqrt(2.0))
@@ -52,5 +37,3 @@ def test_cpp_ddcp_factor():
     v.insert(2, 100.0)
     v.insert(3, 88.0)
     check_factor_jacobians(f, v, atol=2e-4)
-
-

@@ -19,7 +19,6 @@ from .utils import (
     estimate_stationary_bias,
     euler_to_R_body2enu,
     huber_noise,
-    make_imu_params,
 )
 
 
@@ -29,17 +28,11 @@ def update_smoother(tc, graph, values, key_idx):
     """Update FLS while keeping the previous pose/vel/bias/mount alive."""
     tc.tc_time += tc._epoch_dt
     ts = gtsam.FixedLagSmootherKeyTimestampMap()
-    t = tc.tc_time
-    ts[tc.Pose(key_idx)] = t
-    ts[tc.Vel(key_idx)] = t
-    ts[tc.Bias(key_idx)] = t
+    for key in values.keys():
+        ts[key] = tc.tc_time
     if key_idx > 0:
-        ts[tc.Pose(key_idx - 1)] = t
-        ts[tc.Vel(key_idx - 1)] = t
-        ts[tc.Bias(key_idx - 1)] = t
-        ts[tc.Mount(key_idx - 1)] = t
-    for k in values.keys():
-        ts[k] = t
+        for symbol in (tc.Pose, tc.Vel, tc.Bias, tc.Mount):
+            ts[symbol(key_idx - 1)] = tc.tc_time
     tc.isam2.update(graph, values, ts)
 
 
@@ -70,27 +63,26 @@ def _record_marginal_stds(tc, new_est, key_idx, info):
         _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
 
 
-def _solve_isam2(tc, graph, values, key_idx, R_enu2ecef, info):
-    """Update FixedLagSmoother and return (pose_tc, ecef_tc, early_result)."""
+def _solve_isam2(tc, graph, values, key_idx, info):
+    """Update FixedLagSmoother and return (pose, early_result)."""
     try:
         update_smoother(tc, graph, values, key_idx)
         new_est = tc.isam2.calculateEstimate()
     except (RuntimeError, IndexError, ValueError) as ex:
         info['error'] = str(ex)
-        return None, None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
+        return None, (np.array(tc.nav.x[0:3]), 'FLT', 0, info)
 
     pose_tc = new_est.atPose3(tc.Pose(key_idx))
     tc._last_estimate = new_est
     tc.tc_bias = new_est.atConstantBias(tc.Bias(key_idx))
     enu_tc = np.array(pose_tc.translation())
-    ecef_tc = R_enu2ecef @ enu_tc + tc.base_ecef
 
     # Record state estimates and marginal STDs for diagnostics / SAVE_NPZ.
     info['pose_rpy_deg'] = np.rad2deg(pose_tc.rotation().rpy())
     info['pose_enu'] = enu_tc
     info['vel_enu'] = np.asarray(new_est.atVector(tc.Vel(key_idx)), dtype=float)
     _record_marginal_stds(tc, new_est, key_idx, info)
-    return pose_tc, ecef_tc, None
+    return pose_tc, None
 
 
 # ── Epoch pipeline ────────────────────────────────────────────────────
@@ -105,7 +97,7 @@ def _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info):
     return float_antenna_ecef, 'FLT', n_fixed
 
 
-def _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef):
+def _init_pose_and_bias_epoch0(tc, obs):
     """Estimate stationary IMU bias & tilt from pre-GNSS samples and build pose0."""
     _, tow_obs = time2gpst(obs.t)
     t_imu, acc, _ = tc._imu_arrays
@@ -123,7 +115,7 @@ def _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef):
     roll_rad = float(np.arctan2(acc_tilt[1], acc_tilt[2]))
     rot0 = gtsam.Rot3(euler_to_R_body2enu(roll_rad, pitch_rad, 0.0))
 
-    enu0 = R_enu2ecef.T @ (init_ecef - tc.base_ecef)
+    enu0 = tc.R_enu2ecef.T @ (tc.nav.x[:3] - tc.base_ecef)
     body_enu0 = enu0 - rot0.matrix() @ tc.lever_arm
     pose0 = gtsam.Pose3(rot0, gtsam.Point3(*body_enu0))
     return pose0, bias0
@@ -139,16 +131,10 @@ def _pose0_world_prior_noise(pose0, rot_sigma, yaw_sigma=np.pi, pos_sigma=1e4):
     return gtsam.noiseModel.Gaussian.Covariance(cov_pose0)
 
 
-def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
+def _setup_epoch0(tc, obs, graph, values):
     """Initialize FixedLagSmoother and add epoch-0 priors for Pose(0), Vel(0), Bias(0)."""
-    pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs, init_ecef, R_enu2ecef)
-    tc.imu_params = make_imu_params(
-        accel_noise=tc.cfg.acc_noise,
-        gyro_noise=tc.cfg.gyro_noise,
-        accel_bias_sigma=tc.cfg.acc_bias_rw,
-        gyro_bias_sigma=tc.cfg.gyro_bias_rw,
-    )
-    tc.lever_arm_tc = gtsam.Point3(*tc.lever_arm)
+    pose0, bias0 = _init_pose_and_bias_epoch0(tc, obs)
+    tc.imu_params = tc.cfg.imu_params()
     params = gtsam.ISAM2Params()
     params.setFactorization(tc.cfg.factorization)
     params.setRelinearizeThreshold(0.01)
@@ -182,16 +168,16 @@ def _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values):
 
 
 def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
-                 obs_sd, ir_map, info, ns, init_ecef, R_enu2ecef):
+                 obs_sd, ir_map, info):
     """Single-phase IMU/GNSS TC epoch flow."""
     graph = gtsam.NonlinearFactorGraph()
     values = gtsam.Values()
     if tc.isam2 is None:
-        if ns < 4:
+        if len(sat) < 4:
             return np.array(tc.nav.x[0:3]), 'FLT', 0, info
         key_idx = 0
         info['tc_epoch'] = 0
-        pred_nav = _setup_epoch0(tc, obs, init_ecef, R_enu2ecef, graph, values)
+        pred_nav = _setup_epoch0(tc, obs, graph, values)
         gyro_mean, estimate = None, None
     else:
         # 1. IMU preintegration & state prediction
@@ -235,47 +221,39 @@ def run_tc_epoch(tc, obs, obsb, rs, vs, rsb, sat, el, iu,
             gtsam.noiseModel.Isotropic.Sigma(2, rw)))
 
     # 2. Cycle-slip detection & predicted antenna ECEF
-    info['nsat'] = ns
-    n_reset, _ = _tc_slip.detect_slips_and_reset_ambiguities(
-        tc, obs, obs_sd, sat, iu)
-    info['n_slip'] = n_reset
-    pred_enu = np.array(pred_nav.pose().translation())
-    pred_ecef = tc._antenna_ecef(
-        pred_nav.pose(), R_enu2ecef @ pred_enu + tc.base_ecef)
+    info['nsat'] = len(sat)
+    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu)
+    pred_ecef = tc._antenna_ecef(pred_nav.pose())
 
     # 3. Measurement factors (DDPR, DDCP, SD Doppler, NHC)
-    n_dd, visible_sat_freqs, seeded_sat_freqs = _tc_factors.build_dd_factors(
+    n_dd, active, cp_factors = _tc_factors.build_dd_factors(
         tc, graph, values, obs, obsb, obs_sd,
-        rs, rsb, sat, el, iu, ir_map,
-        tc.Pose(key_idx), tc.lever_arm_tc,
+        rs, rsb, sat, iu, ir_map,
+        tc.Pose(key_idx), tc.lever_arm,
         existing_estimate=estimate)
     info['n_dd'] = n_dd
     _tc_factors.add_sd_doppler_factors(
-        tc, graph, key_idx, obs, obs_sd, rs, vs, sat, el, iu,
+        tc, graph, key_idx, obs, obs_sd, rs, vs, sat, iu,
         pred_ecef, gyro_mean, info)
     if _tc_factors.add_nhc_factor(tc, graph, key_idx, gyro_mean=gyro_mean):
         info['nhc'] = True
 
     # 4. Fixed-lag smoother update
-    pose_tc, ecef_tc, early = _solve_isam2(
-        tc, graph, values, key_idx, R_enu2ecef, info)
+    pose_tc, early = _solve_isam2(
+        tc, graph, values, key_idx, info)
     if early is not None:
         return early
 
     # 5. Post-fit DDCP integer-jump slip check, then continuous LAMBDA AR
     flagged, reset = _tc_slip.detect_postfit_slips(
-        tc, tc._last_estimate, getattr(tc, '_last_cp_factors', ()))
+        tc, tc._last_estimate, cp_factors)
     info['n_postfit_slip'] = len(reset)
     tc.nav.smode = 5
-    float_antenna_ecef = tc._antenna_ecef(pose_tc, ecef_tc)
+    float_antenna_ecef = tc._antenna_ecef(pose_tc)
     tc.nav.x[0:3] = float_antenna_ecef
-    amb_dict = {k: v for k, v in tc._sat_states.amb_keys_dict().items()
-                if k not in flagged}
-    n_fixed, fixed_pos = _tc_ar.run_ar(
-        tc, sat, el, amb_dict,
-        key_pose=tc.Pose(key_idx),
-        visible_sat_freqs=visible_sat_freqs - flagged,
-        seeded_sat_freqs=seeded_sat_freqs)
+    for sf in flagged:
+        active.pop(sf, None)
+    n_fixed, fixed_pos = _tc_ar.run_ar(tc, sat, el, active, tc.Pose(key_idx))
 
     sol, tag, n_fixed = _decide_fix_or_flt(
         tc, float_antenna_ecef, n_fixed, fixed_pos, info)
@@ -332,7 +310,6 @@ class ImuGnssTc:
         self.isam2 = None
         self.imu_params = None
         self.tc_bias = None
-        self.lever_arm_tc = gtsam.Point3(0, 0, 0)
         self._nhc_lever = np.array(
             [float(x) for x in self.cfg.nhc_lever.split(',')], dtype=float)
 
@@ -349,12 +326,9 @@ class ImuGnssTc:
                 pass
         self._last_obs_t = obs.t
 
-    def _antenna_ecef(self, pose, ecef_body):
-        lever_arr = np.array(self.lever_arm_tc)
-        if np.linalg.norm(lever_arr) == 0:
-            return ecef_body
-        R_body = self.ecef_T_nav.compose(pose).rotation().matrix()
-        return ecef_body + R_body @ lever_arr
+    def _antenna_ecef(self, pose):
+        body = self.R_enu2ecef @ pose.translation() + self.base_ecef
+        return body + self.ecef_T_nav.compose(pose).rotation().matrix() @ self.lever_arm
 
     def _prepare_dd_measurements(self, obs, obsb):
         if self.isam2 is None:
@@ -378,11 +352,10 @@ class ImuGnssTc:
             rs, vs, rsb, sat, el, iu, obs_sd, ir_map = (
                 self._prepare_dd_measurements(obs, obsb))
 
-        R, ns, init_ecef = self.R_enu2ecef, len(sat), self.nav.x[0:3].copy()
         info = {'tc_epoch': self.smoother_node_idx}
         res = run_tc_epoch(
             self, obs, obsb, rs, vs, rsb, sat, el, iu, obs_sd, ir_map,
-            info, ns, init_ecef, R)
+            info)
         self.epoch += 1
         self.nav.t = obs.t
         return res
