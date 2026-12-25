@@ -33,7 +33,8 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     )
     obs = types.SimpleNamespace(
         sat=sats, P=np.full((n, 1), 2e7), L=np.full((n, 1), 1e8),
-        D=np.full((n, 1), 1200.0), S=np.full((n, 1), 45.0), sig={uGNSS.GLO: {uTYP.L: sig}},
+        D=np.full((n, 1), 1200.0), S=np.full((n, 1), 45.0),
+        sig={uGNSS.GLO: {uTYP.L: sig, uTYP.D: [rSigRnx("RD1C")], uTYP.S: [rSigRnx("RS1C")]}},
     )
     obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7), L=np.full((n, 1), 1e8), S=np.full((n, 1), 45.0))
     obs_sd = types.SimpleNamespace(P=np.ones((n, 1)), L=np.ones((n, 1)), sig={uGNSS.GLO: {uTYP.L: sig}})

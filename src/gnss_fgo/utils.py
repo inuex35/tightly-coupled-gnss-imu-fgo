@@ -69,6 +69,21 @@ def get_wavelengths(obs_sd, sat: int, glo_ch: dict | None = None) -> List[float]
     return [s.wavelength() for s in sigs]
 
 
+def matching_signal_column(signal, signals):
+    """Find the corresponding RINEX column, preferring the same tracking code.
+
+    Each observation type has its own compact column list. Match the signal
+    identifier first, then the carrier band (within the same constellation).
+    """
+    for i, other in enumerate(signals):
+        if other.sys == signal.sys and other.sig == signal.sig:
+            return i
+    for i, other in enumerate(signals):
+        if other.sys == signal.sys and int(other.sig) // 100 == int(signal.sig) // 100:
+            return i
+    return None
+
+
 # ── Pipeline helpers ──────────────────────────────────────────────────
 
 HUBER_K = 1.345  # 95% asymptotic relative efficiency under Gaussian noise

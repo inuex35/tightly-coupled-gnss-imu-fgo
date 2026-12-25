@@ -4,11 +4,11 @@ from dataclasses import dataclass, field
 
 import gtsam
 import numpy as np
-from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS
+from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS, uTYP
 
 from gtsam import ClockElimination, gnss
 
-from .utils import CAUCHY_K, get_wavelengths
+from .utils import CAUCHY_K, get_wavelengths, matching_signal_column
 
 AMB_GAUGE_SIGMA = 30.0  # loose SD ambiguity prior [cycles]
 IFB_PRIOR_SIGMA = {"c": 2.0, "g": 0.5}  # GLONASS code and phase [m/channel]
@@ -246,14 +246,22 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
 
 # ── Single-differenced Doppler factors ────────────────────────────────
 
-def doppler_signal(obs, signals, i, sat, glo_ch, nf):
-    """Return Hz, wavelength and SNR for the first usable band on this satellite."""
+def doppler_signal(obs, i, sat, glo_ch, nf):
+    """Return Hz, wavelength and SNR for the first usable Doppler band."""
     if i >= obs.D.shape[0]:
         return None
-    wavelengths = get_wavelengths(signals, sat, glo_ch=glo_ch)
-    for f, (hz, wavelength) in enumerate(zip(obs.D[i, :nf], wavelengths)):
-        if hz != 0.0 and wavelength > 0:
-            snr = float(obs.S[i, f]) if hasattr(obs, "S") else 0.0
+    system, _ = sat2prn(sat)
+    signals = obs.sig.get(system, {})
+    snr_signals = signals.get(uTYP.S, ())
+    snr_row = obs.S[i] if hasattr(obs, "S") and i < len(obs.S) else ()
+    for hz, signal in zip(obs.D[i, :nf], signals.get(uTYP.D, ())):
+        if hz == 0.0:
+            continue
+        wavelength = (signal.wavelength((glo_ch or {}).get(sat, 0))
+                      if system == uGNSS.GLO else signal.wavelength())
+        if wavelength is not None and wavelength > 0:
+            col = matching_signal_column(signal, snr_signals)
+            snr = float(snr_row[col]) if col is not None and col < len(snr_row) else 0.0
             return float(hz), float(wavelength), snr
     return None
 
@@ -284,7 +292,7 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
         return
     rows = []
     for s, i in zip(dd.sat, dd.iu):
-        signal = doppler_signal(obs, dd.obs_sd, i, int(s), tc.nav.glo_ch, tc.nav.nf)
+        signal = doppler_signal(obs, i, int(s), tc.nav.glo_ch, tc.nav.nf)
         if signal is not None:
             rows.append((dd.rs[i, :3], dd.vs[i, :3], *signal))
     if len(rows) < 2:

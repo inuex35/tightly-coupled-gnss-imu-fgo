@@ -124,8 +124,9 @@ meas = prepare("rover.obs", "base.obs", "base.nav")
 res = run_batch(meas, load_imu_csv("imu.csv"))  # res["tc_fix"], res["fix"]
 ```
 
-Batch cache version 2 stores one row per satellite and signal. Older pair-based
-caches lack individual signal weights and GLONASS channels. Set `CACHE` to a new
+Batch cache version 3 stores one row per satellite and signal, with Doppler
+columns matched by carrier band. Rebuild older caches (including version 2) to
+apply the corrected Doppler and cycle-slip preparation. Set `CACHE` to a new
 path to regenerate observations from RINEX. The output `cp_res` contains one
 projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
 
