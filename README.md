@@ -69,10 +69,10 @@ Each total pools all 58,706 epochs across the six drives.
 This repository is Python-only. It uses upstream GTSAM factors directly.
 There is no local C++ extension or `_extra_factors` build step.
 
-Use a GTSAM build with satellite-difference bindings for GLONASS and
-`ClockElimination.Projection` support in both single-difference Doppler factors.
-The December 23 wheel only covers the GLONASS requirement. If the check
-below fails, install a compatible GTSAM build in the same environment.
+Use `gtsam-develop>=4.3.2.dev202612251556`. It includes the
+satellite-difference bindings for GLONASS and `ClockElimination.Projection`
+support in both single-difference Doppler factors. Until that build reaches
+PyPI, CI installs the verified Python 3.12 Linux wheel artifact directly.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
@@ -87,7 +87,7 @@ builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'
+uv pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'
 uv pip install -e .
 ```
 
