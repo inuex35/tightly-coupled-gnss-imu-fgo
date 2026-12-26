@@ -1,265 +1,63 @@
-"""Manifold-aware ambiguity conditioning built on top of gtsam.AmbiguityGraph.
-
-GTSAM's ``AmbiguityGraph`` handles integer ambiguity resolution (MAP, Z-space
-PAR, and truncated BIE / hybrid) with Euclidean target states. This module
-adds manifold conditioning (e.g. ``Pose3``, ``Rot3``, ``NavState``, or mixed
-targets) on top of ``AmbiguityGraph`` using only its upstream Euclidean API.
-
-For ``gtsam.ISAM2`` sources, ``jointMarginalCovariance()`` is expressed in the
-tangent space at ``isam.getLinearizationPoint()``, whereas
-``isam.calculateEstimate()`` is already retracted by ``isam.getDelta()``.
-To avoid mixing two tangent spaces on curved manifolds, conditional tangent
-updates are added to ``isam.getDelta()`` and retracted once from
-``isam.getLinearizationPoint()``.
-"""
-from dataclasses import dataclass
-from typing import Sequence, Union
+"""Condition manifold targets in the tangent space used by GTSAM's marginals."""
 
 import gtsam
 import numpy as np
 
-GraphSource = Union[gtsam.NonlinearFactorGraph, gtsam.ISAM2]
-
-
-@dataclass
-class ManifoldArResult:
-    """Conditional MAP result retracted onto target manifolds."""
-    integer_cycles: np.ndarray
-    target_values: gtsam.Values
-    target_delta: np.ndarray
-    target_covariance: np.ndarray
-    squared_distance: float
-    second_squared_distance: float
-
-
-@dataclass
-class ManifoldParResult:
-    """Conditional Z-space PAR result retracted onto target manifolds."""
-    fixed: bool
-    num_fixed: int
-    num_total: int
-    ratio: float
-    success_rate: float
-    fixed_z: np.ndarray
-    z_transform: np.ndarray
-    target_values: gtsam.Values
-    target_delta: np.ndarray
-    target_covariance: np.ndarray
-    squared_distance: float
-    second_squared_distance: float
-
-
-@dataclass
-class ManifoldHybridResult:
-    """Truncated BIE (hybrid) result retracted onto target manifolds."""
-    integer_candidates: np.ndarray
-    squared_distances: np.ndarray
-    weights: np.ndarray
-    bie_values: gtsam.Values
-    bie_delta: np.ndarray
-    target_covariance: np.ndarray
-
-
-@dataclass
-class _ConditioningPrep:
-    target_keys: list
-    target_dims: list
-    est: gtsam.Values
-    base_values: gtsam.Values
-    cur_delta: object  # gtsam.VectorValues | None
-    u_hat: np.ndarray
-    sigma_xx: np.ndarray
-    sigma_xu: np.ndarray
-    q_uu: np.ndarray
-
-
-def _symmetrize(mat: np.ndarray) -> np.ndarray:
-    return 0.5 * (mat + mat.T)
-
-
-def _solve_gain(q_mat: np.ndarray, sigma_cross: np.ndarray) -> np.ndarray:
-    """Compute G = sigma_cross @ q_mat^{-1} cleanly."""
-    try:
-        return np.linalg.solve(q_mat, sigma_cross.T).T
-    except np.linalg.LinAlgError:
-        return (np.linalg.lstsq(q_mat, sigma_cross.T, rcond=None)[0]).T
-
 
 class ManifoldAmbiguityConditioner:
-    """Condition manifold targets on integer solutions from ``gtsam.AmbiguityGraph``."""
+    """Share one linearization and its tangent coordinates across AR attempts."""
 
-    def __init__(self, amb_graph: gtsam.AmbiguityGraph):
-        self.amb_graph = amb_graph
-        self._edge_keys = [e.key for e in amb_graph.edges()]
-        self._cycle_basis = np.asarray(amb_graph.cycleBasis(), dtype=float)
-        if not self._edge_keys or self._cycle_basis.size == 0:
-            raise ValueError("AmbiguityGraph has no observable integer cycles")
+    def __init__(self, graph: gtsam.AmbiguityGraph, source, values: gtsam.Values, target_keys):
+        self.graph = graph
+        self.targets = list(target_keys)
+        if not self.targets or len(set(self.targets)) != len(self.targets):
+            raise ValueError("AR requires distinct, nonempty target keys")
 
-    @property
-    def cycle_basis(self) -> np.ndarray:
-        return self._cycle_basis
-
-    @property
-    def edge_keys(self) -> list:
-        return list(self._edge_keys)
-
-    def _prepare(self, source: GraphSource, values: gtsam.Values,
-                 target_keys: Sequence[int]) -> _ConditioningPrep:
-        t_keys = list(target_keys)
-        if not t_keys:
-            raise ValueError("target_keys must not be empty")
-
-        is_isam = isinstance(source, gtsam.ISAM2)
-        est = source.calculateEstimate() if (is_isam and values is None) else values
-        query_keys = list(dict.fromkeys([*t_keys, *self._edge_keys]))
-
-        if is_isam:
-            jm = source.jointMarginalCovariance(query_keys)
-            base_values = source.getLinearizationPoint()
-            cur_delta = source.getDelta()
+        if isinstance(source, gtsam.ISAM2):
+            self.isam = source
+            self.base = source.getLinearizationPoint()
+            self.delta = source.getDelta()
         else:
-            jm = gtsam.Marginals(source, est).jointMarginalCovariance(query_keys)
-            base_values = est
-            cur_delta = None
+            # Linearize with the original manifold values. Only the AR query
+            # below can use Euclidean vectors in place of manifold targets.
+            self.isam = gtsam.ISAM2()
+            self.isam.update(source, values)
+            self.base = values
+            self.delta = values.zeroVectors()
 
-        # JointMarginal preserves query order: target tangent blocks, then scalar arcs.
-        t_dims = [jm.at(k, k).shape[0] for k in t_keys]
-        dim_x = sum(t_dims)
-        cov = jm.fullMatrix()
-        if len(query_keys) != len(t_keys) + len(self._edge_keys):
-            # A scalar target can also be an ambiguity edge. Expand repeated blocks.
-            offsets = np.cumsum([0] + [jm.at(k, k).shape[0] for k in query_keys])
-            blocks = dict(zip(query_keys, np.split(np.arange(len(cov)), offsets[1:-1])))
-            order = np.concatenate([blocks[k] for k in t_keys + self._edge_keys])
-            cov = cov[np.ix_(order, order)]
-        sigma_xx = cov[:dim_x, :dim_x]
-        sigma_xn = cov[:dim_x, dim_x:]
-        sigma_nn = cov[dim_x:, dim_x:]
+        self.float_values = gtsam.Values()
+        for edge in graph.edges():
+            self.float_values.insert(edge.key, values.atDouble(edge.key))
 
-        c_mat = self._cycle_basis
-        sigma_xu = sigma_xn @ c_mat.T
-        q_uu = _symmetrize(c_mat @ sigma_nn @ c_mat.T)
-        n_hat = np.array([est.atDouble(k) for k in self._edge_keys], dtype=float)
-        u_hat = c_mat @ n_hat
+        # A zero target makes GTSAM's conditional mean a tangent correction.
+        # An edge that is itself a target must keep its float ambiguity.
+        self.origins = []
+        for key in self.targets:
+            if self.float_values.exists(key):
+                origin = np.array([values.atDouble(key)])
+            else:
+                origin = np.zeros_like(self.delta.at(key))
+                self.float_values.insert(key, origin)
+            self.origins.append(origin)
 
-        return _ConditioningPrep(
-            target_keys=t_keys,
-            target_dims=t_dims,
-            est=est,
-            base_values=base_values,
-            cur_delta=cur_delta,
-            u_hat=u_hat,
-            sigma_xx=_symmetrize(sigma_xx),
-            sigma_xu=sigma_xu,
-            q_uu=q_uu,
-        )
+    def resolve(self):
+        return self.graph.resolve(self.isam, self.float_values, self.targets, True,
+                                  gtsam.LatticeReduction.MLAMBDA)
 
-    @staticmethod
-    def _retract(prep: _ConditioningPrep, delta_x: np.ndarray) -> gtsam.Values:
-        vv = gtsam.VectorValues()
+    def resolve_partial(self, params):
+        return self.graph.resolvePartial(self.isam, self.float_values, self.targets, params)
+
+    def resolve_hybrid(self, k_best):
+        return self.graph.resolveHybrid(self.isam, self.float_values, self.targets, k_best,
+                                        gtsam.LatticeReduction.MLAMBDA)
+
+    def retract(self, target_state):
+        """Add the correction to the current delta before a single retraction."""
+        steps = gtsam.VectorValues()
         offset = 0
-        for key, dim in zip(prep.target_keys, prep.target_dims):
-            step = np.asarray(delta_x[offset:offset + dim], dtype=float)
-            if prep.cur_delta is not None and prep.cur_delta.exists(key):
-                step = np.asarray(prep.cur_delta.at(key), dtype=float) + step
-            vv.insert(key, step)
-            offset += dim
-        return prep.base_values.retract(vv)
-
-    def _condition(self, prep: _ConditioningPrep, target_u: np.ndarray,
-                   transform: np.ndarray = None):
-        if transform is None:
-            q_mat, sigma_cross, innov = prep.q_uu, prep.sigma_xu, target_u - prep.u_hat
-        else:
-            q_mat = _symmetrize(transform @ prep.q_uu @ transform.T)
-            sigma_cross = prep.sigma_xu @ transform.T
-            innov = target_u - transform @ prep.u_hat
-        gain = _solve_gain(q_mat, sigma_cross)
-        delta_x = gain @ innov
-        cond_cov = _symmetrize(prep.sigma_xx - gain @ sigma_cross.T)
-        return self._retract(prep, delta_x), delta_x, cond_cov
-
-    def resolve(self, source: GraphSource, values: gtsam.Values,
-                target_keys: Sequence[int], compute_second: bool = True,
-                reduction: gtsam.LatticeReduction = gtsam.LatticeReduction.MLAMBDA,
-                ) -> ManifoldArResult:
-        """Full integer ambiguity resolution with manifold conditioning."""
-        prep = self._prepare(source, values, target_keys)
-        dummy_target = [self._edge_keys[0]]
-        res = self.amb_graph.resolve(
-            source, prep.est, dummy_target, compute_second, reduction)
-
-        u_int = np.asarray(res.integerCycles, dtype=float)
-        target_values, delta_x, cond_cov = self._condition(prep, u_int)
-
-        return ManifoldArResult(
-            integer_cycles=u_int,
-            target_values=target_values,
-            target_delta=delta_x,
-            target_covariance=cond_cov,
-            squared_distance=float(res.squaredDistance),
-            second_squared_distance=float(res.secondSquaredDistance),
-        )
-
-    def resolve_partial(self, source: GraphSource, values: gtsam.Values,
-                        target_keys: Sequence[int],
-                        params: gtsam.GnssPartialAmbiguityParams,
-                        ) -> ManifoldParResult:
-        """Z-space partial ambiguity resolution with manifold conditioning."""
-        prep = self._prepare(source, values, target_keys)
-        dummy_target = [self._edge_keys[0]]
-        res = self.amb_graph.resolvePartial(source, prep.est, dummy_target, params)
-
-        z_transform = np.asarray(res.zTransform, dtype=float)
-        fixed_z = np.asarray(res.fixedZ, dtype=float)
-        if not res.fixed:
-            target_values = gtsam.Values()
-            delta_x = np.zeros(prep.sigma_xx.shape[0], dtype=float)
-            cond_cov = prep.sigma_xx
-        else:
-            target_values, delta_x, cond_cov = self._condition(prep, fixed_z, z_transform)
-
-        return ManifoldParResult(
-            fixed=bool(res.fixed),
-            num_fixed=int(res.numFixed),
-            num_total=int(res.numTotal),
-            ratio=float(res.ratio()),
-            success_rate=float(res.successRate),
-            fixed_z=fixed_z,
-            z_transform=z_transform,
-            target_values=target_values,
-            target_delta=delta_x,
-            target_covariance=cond_cov,
-            squared_distance=float(res.squaredDistance),
-            second_squared_distance=float(res.secondSquaredDistance),
-        )
-
-    def resolve_hybrid(self, source: GraphSource, values: gtsam.Values,
-                       target_keys: Sequence[int], k_best: int = 10,
-                       reduction: gtsam.LatticeReduction = gtsam.LatticeReduction.MLAMBDA,
-                       ) -> ManifoldHybridResult:
-        """Truncated BIE (Teunissen 2003) retracted onto target manifolds."""
-        prep = self._prepare(source, values, target_keys)
-        dummy_target = [self._edge_keys[0]]
-        hyb = self.amb_graph.resolveHybrid(
-            source, prep.est, dummy_target, k_best, reduction)
-
-        candidates = np.asarray(hyb.integerCandidates, dtype=float)
-        d2 = np.asarray(hyb.squaredDistances, dtype=float)
-        if candidates.ndim == 1:
-            candidates = candidates.reshape(1, -1)
-
-        log_w = -0.5 * (d2 - float(np.min(d2)))
-        weights = np.exp(log_w)
-        weights /= float(np.sum(weights))
-
-        bie_values, delta_bie, cond_cov = self._condition(prep, weights @ candidates)
-
-        return ManifoldHybridResult(
-            integer_candidates=candidates,
-            squared_distances=d2,
-            weights=weights,
-            bie_values=bie_values,
-            bie_delta=delta_bie,
-            target_covariance=cond_cov,
-        )
+        for key, origin in zip(self.targets, self.origins, strict=True):
+            end = offset + len(origin)
+            correction = target_state[offset:end] - origin
+            steps.insert(key, self.delta.at(key) + correction)
+            offset = end
+        return self.base.retract(steps)

@@ -64,17 +64,48 @@ def test_full_fix_holds_dd_constraints(monkeypatch):
     assert len(tc._pending_hold_factors) == n_fixed
 
 
+def test_batch_matches_sequential_full_partial_and_rejected_candidates():
+    from gnss_fgo.batch_ar import _solve_partial_one
+
+    for clean, noisy in [(16, 0), (16, 3), (11, 3)]:
+        tc, _, key_map, _, _ = _build_tc_isam(clean, noisy)
+        keys = list(key_map.values())
+        graph = ar.ambiguity_graph([keys])
+        solver = tc.isam2.getISAM2()
+        est = tc._last_estimate
+        result = graph.resolvePartial(solver, est, [keys[0]], ar.partial_params())
+        basis = graph.cycleBasis()
+        cov = solver.jointMarginalCovariance(keys).fullMatrix()
+        cycles = basis @ [est.atDouble(k) for k in keys]
+        keep, integers, ratio = _solve_partial_one(cycles, basis @ cov @ basis.T)
+        assert result.fixed == (clean >= 12)
+        if not result.fixed:
+            assert keep is None
+            continue
+        assert len(keep) == result.numFixed == clean
+        np.testing.assert_array_equal(result.zTransform[:, keep] @ integers, result.fixedZ)
+        np.testing.assert_allclose(ratio, result.ratio())
+
+
+def test_batch_rejects_uncertain_integers_even_at_high_ratio():
+    from gnss_fgo.batch_ar import _solve_partial_one
+
+    # A nearly integral float estimate alone cannot establish a reliable fix.
+    keep, _, _ = _solve_partial_one(np.full(12, 1e-6), np.eye(12))
+    assert keep is None
+
+
 def test_batch_partial_drops_highest_variance_pair():
     from gnss_fgo.batch_ar import _solve_partial_one
 
-    a = np.random.default_rng(11).integers(-10, 10, size=6).astype(float)
-    a[4:] += 0.49  # last 2 pairs weakly constrained and biased
-    Q = np.eye(6) * 1e-4
-    Q[4, 4] = 0.05
-    Q[5, 5] = 0.08
+    a = np.random.default_rng(11).integers(-10, 10, size=14).astype(float)
+    a[12:] += 0.49  # last 2 pairs weakly constrained and biased
+    Q = np.eye(14) * 1e-4
+    Q[12, 12] = 0.05
+    Q[13, 13] = 0.08
 
-    keep, _, ratio = _solve_partial_one(a, Q, min_pairs=4)
-    assert list(keep) == [0, 1, 2, 3] and ratio > 3.0
+    keep, _, ratio = _solve_partial_one(a, Q)
+    assert list(keep) == list(range(12)) and ratio > 3.0
 
 
 def test_ffrt_threshold_uses_p0():

@@ -26,10 +26,9 @@ def test_clean_fix_recovers_integers():
 
     edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
     amb_graph = gtsam.AmbiguityGraph(edges)
-    res = ManifoldAmbiguityConditioner(amb_graph).resolve(
-        fg, init, [key_pose], True, gtsam.LatticeReduction.MLAMBDA)
+    res = ManifoldAmbiguityConditioner(amb_graph, fg, init, [key_pose]).resolve()
     expected = amb_graph.cycleBasis() @ np.array([TRUTH[k] for k in KEYS])
-    np.testing.assert_allclose(res.integer_cycles, expected)
+    np.testing.assert_allclose(res.integerCycles, expected)
 
 
 def test_noisy_float_is_not_blindly_fixed():
@@ -49,7 +48,7 @@ def test_noisy_float_is_not_blindly_fixed():
     edges = [gtsam.AmbiguityEdge(0, 0, 0, key_map[k]) for k in KEYS]
     amb_graph = gtsam.AmbiguityGraph(edges)
     params = gtsam.GnssPartialAmbiguityParams(0.995, 3.0, 3, gtsam.LatticeReduction.MLAMBDA)
-    res = ManifoldAmbiguityConditioner(amb_graph).resolve_partial(fg, init, [key_pose], params)
+    res = ManifoldAmbiguityConditioner(amb_graph, fg, init, [key_pose]).resolve_partial(params)
     assert not res.fixed
 
 
@@ -67,16 +66,17 @@ def test_bands_exclude_glonass_and_singletons():
 
 def test_hold_uses_actual_cycle_sign_and_edge_order():
     from types import SimpleNamespace
-    cond = SimpleNamespace(edge_keys=[31, 8, 16], cycle_basis=np.array([[1, 0, -1], [-1, 1, 0]]))
+    cond = SimpleNamespace(edges=lambda: [SimpleNamespace(key=k) for k in (31, 8, 16)],
+                           cycleBasis=lambda: np.array([[1, 0, -1], [-1, 1, 0]]))
     assert _hold_constraints(cond, [7, -5]) == [(16, 31, 7.), (31, 8, -5.)]
 
 
 def test_multiple_bands_have_independent_integer_cycles():
     keys = [31, 8, 16, 24, 9]
     edges = [gtsam.AmbiguityEdge(0, 0, i % 2, k) for i, k in enumerate(keys)]
-    cond = ManifoldAmbiguityConditioner(gtsam.AmbiguityGraph(edges))
+    cond = gtsam.AmbiguityGraph(edges)
     values = np.array([10, 30, 20, -10, 42])
-    holds = _hold_constraints(cond, cond.cycle_basis @ values)
+    holds = _hold_constraints(cond, cond.cycleBasis() @ values)
     assert len(holds) == 3
     for a, b, n in holds:
         assert keys.index(a) % 2 == keys.index(b) % 2
