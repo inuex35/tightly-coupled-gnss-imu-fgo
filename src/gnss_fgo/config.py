@@ -37,7 +37,7 @@ class TcConfig:
     elmin_deg: float = 15.0        # satellite elevation mask [deg]
     cnr_min_dbhz: float = 25.0     # minimum C/N0 [dB-Hz]
 
-    # 2. Non-holonomic vehicle constraint (3)
+    # 2. Non-holonomic vehicle constraint (4)
     nhc_sigma_lat: float = 0.3     # body lateral velocity σ [m/s] (0 = off)
     nhc_sigma_vert: float = 0.2    # body vertical velocity σ [m/s] (0 = off)
     nhc_lever: str = '0,0,0'       # IMU -> rear-axle lever arm [m]
@@ -66,9 +66,6 @@ class TcConfig:
 
     def imu_params(self):
         return make_imu_params(self.acc_noise, self.gyro_noise, self.acc_bias_rw, self.gyro_bias_rw)
-
-
-_TC_DEFAULTS = TcConfig()
 
 
 @dataclass

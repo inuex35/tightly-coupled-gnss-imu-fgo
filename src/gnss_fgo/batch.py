@@ -28,7 +28,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     def solve(graph, init):
         return _graph.solve(graph, init, cfg.solver, cfg.max_iters)
 
-    out = {"tow": tow, "stats": {}}
+    out = {"tow": tow}
     t_all = time.perf_counter()
 
     # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial float trajectory.
