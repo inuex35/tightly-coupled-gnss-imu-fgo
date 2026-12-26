@@ -85,8 +85,6 @@ LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base
 LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.nav imu.csv
 ```
 
-Rebuild existing batch caches for cache version 3.
-
 ## Architecture
 
 - **GNSS:** Shared clock-projected RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
