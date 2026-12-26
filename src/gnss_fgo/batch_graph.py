@@ -6,12 +6,7 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import uGNSS
 from gtsam.symbol_shorthand import B, N, V, X, C as GLO_CODE_IFB, G as GLO_IFB, L as GLO_N
-from gtsam import (
-    ClockElimination,
-    SingleDifferenceDopplerFactor,
-    SingleDifferenceDopplerFactorArm,
-    gnss,
-)
+from gtsam import gnss
 
 from .batch_preparation import (
     ARC, CHANNEL, CODE, D_EPOCH, D_HZ, D_LAM, D_SATPOS, D_SATVEL,
@@ -19,7 +14,7 @@ from .batch_preparation import (
 )
 from .factors import (
     AMB_GAUGE_SIGMA, IFB_PRIOR_SIGMA, add_code, add_correction, add_phase, correction_key,
-    fill_sd_doppler, nhc_factory, projected_factories,
+    doppler_factor, nhc_factory, projected_band,
 )
 from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
@@ -68,13 +63,8 @@ def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, cp_block
     for group in observation_groups(rows):
         k, system, freq = map(int, group[0, :3])
         glo = system == uGNSS.GLO
-        keys = (X(k),) if arm is None else (X(k), arm)
-        args = (*keys, ClockElimination.Projection, robust)
-        for phase, factory in enumerate(projected_factories(glo, arm)):
-            obs = group[group[:, ARC] >= 0] if phase else group
-            if len(obs) < 2:
-                continue
-            factor = factory(*args)
+        phases = group[group[:, ARC] >= 0]
+        for phase, factor, obs in projected_band(X(k), arm, glo, robust, group, phases):
             sigmas = obs[:, WEIGHT] * (cfg.sig_cp if phase else cfg.sig_pr)
             for r, sigma in zip(obs, sigmas):
                 points = (base, r[SAT_BASE], r[SAT_ROVER])
@@ -113,9 +103,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
     _append_projected_factors(graph, rows, base, cfg, robust)
     dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        fac = SingleDifferenceDopplerFactor(V(k), ClockElimination.Projection, dop_robust)
-        fill_sd_doppler(fac, observations, pos0_pt, cfg.tc.dop_sigma0)
-        graph.add(fac)
+        graph.add(doppler_factor(V(k), observations, pos0_pt, cfg.tc.dop_sigma0, dop_robust))
     return graph, init
 
 
@@ -220,11 +208,9 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
     _append_projected_factors(graph, rows, base, cfg, robust, gnss.LeverArm(lever, ecef_T_nav), cp_blocks)
 
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        fac = SingleDifferenceDopplerFactorArm(
-            X(k), V(k), gnss.LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
-            ClockElimination.Projection, robust)
-        fill_sd_doppler(fac, observations, ant_ecef[k], cfg.tc.dop_sigma0)
-        graph.add(fac)
+        arm = gnss.LeverArm(lever, omega[k], ecef_T_nav)
+        graph.add(doppler_factor(V(k), observations, ant_ecef[k], cfg.tc.dop_sigma0,
+                                 robust, pose_key=X(k), arm=arm))
     return graph, cp_blocks
 
 

@@ -196,6 +196,9 @@ def test_cache_version_and_empty_ar(tmp_path):
     np.savez(path, rows=np.empty((0, 28)))
     with pytest.raises(ValueError, match="Rebuild"):
         bp.load(path)
+    np.savez(path, cache_version=2, rows=np.empty((0, bp.N_COLS)))
+    with pytest.raises(ValueError, match="Rebuild"):
+        bp.load(path)
     data = dict(rows=np.empty((0, bp.N_COLS)), dop=np.empty((0, bp.N_DOP_COLS)),
                 tow=np.arange(2), rb=np.ones(3), pos0=np.zeros(3))
     bp.save(path, data)

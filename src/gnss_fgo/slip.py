@@ -5,9 +5,9 @@ from dataclasses import dataclass, field
 from itertools import combinations
 
 import numpy as np
-from cssrlib.gnss import time2gpst
+from cssrlib.gnss import sat2prn, time2gpst, uTYP
 
-from .utils import get_wavelengths
+from .utils import get_wavelengths, matching_signal_column
 
 _DOP_SLIP_THRES_CYC = 1.0  # Doppler-phase cycle-slip threshold [cycles]
 _DOP_SLIP_MAX_DT_S = 1.0   # max epoch gap [s] for Doppler-integrated phase
@@ -71,12 +71,18 @@ def detect_dop_slip(obs, row, s, nf, tow, prev_dop) -> set:
     slipped = set()
     if tow is None or not hasattr(obs, "D"):
         return slipped
-    n_f = min(nf, obs.L.shape[1], obs.D.shape[1])
-    for f in range(n_f):
-        L_val = float(obs.L[row, f])
-        D_val = float(obs.D[row, f])
+    system, _ = sat2prn(s)
+    signals = obs.sig.get(system, {})
+    phases = signals.get(uTYP.L, ())[:min(nf, obs.L.shape[1])]
+    seen = set()
+    for D_val, signal in zip(obs.D[row], signals.get(uTYP.D, ())):
+        f = matching_signal_column(signal, phases)
+        if f is None or f in seen:
+            continue
+        L_val, D_val = float(obs.L[row, f]), float(D_val)
         if L_val == 0.0 or D_val == 0.0:
             continue
+        seen.add(f)
         key = (int(s), f)
         if key in prev_dop:
             pL, pD, ptow = prev_dop[key]

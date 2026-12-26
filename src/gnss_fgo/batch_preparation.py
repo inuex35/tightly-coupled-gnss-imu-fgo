@@ -22,7 +22,7 @@ from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 EPOCH, SYSTEM, FREQ, SAT, ARC, LAM, WEIGHT, CHANNEL, CODE, PHASE = range(10)
 SAT_ROVER, SAT_BASE = slice(10, 13), slice(13, 16)
 N_COLS = 16
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 
 D_EPOCH, D_SAT, D_HZ, D_LAM, D_EL = 0, 1, 2, 3, 4
 D_SATPOS, D_SATVEL = slice(5, 8), slice(8, 11)
@@ -40,7 +40,7 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
         el = np.arcsin(los @ up / np.linalg.norm(los))
         if el < elmin:
             continue
-        signal = doppler_signal(obs, obs, i, s, glo_ch, obs.D.shape[1])
+        signal = doppler_signal(obs, i, s, glo_ch, obs.D.shape[1])
         if signal is not None:
             hz, wavelength, snr = signal
             out.append((k, s, hz, wavelength, el, *rs[i, :3], *vs[i, :3], snr))
