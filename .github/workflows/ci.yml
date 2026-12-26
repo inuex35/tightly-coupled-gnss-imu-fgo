@@ -25,12 +25,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           # Use the upstream Linux wheel until the full platform matrix publishes to PyPI.
-          if ! pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'; then
-            gh run download 51396602992 -R borglab/gtsam \
+          if ! pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'; then
+            gh run download 51810640116 -R borglab/gtsam \
               -n cibw-wheels-cp312-manylinux_x86_64 -D "$RUNNER_TEMP/wheels"
             cd "$RUNNER_TEMP/wheels"
-            wheel=gtsam_develop-4.3.2.dev202612231738-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
-            echo "7ee125ebb1704a22e7262dd42b9ec051fa6ae26682a89a7de1f8ea13deac1a08  $wheel" | sha256sum -c -
+            wheel=gtsam_develop-4.3.2.dev202612251556-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+            echo "ccec214ece19bee743aaf58d81394fbdcc857cc1dd284a815fa78b8c40de4321  $wheel" | sha256sum -c -
             pip install "$wheel"
           fi
       - name: Unit tests
