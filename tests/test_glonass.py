@@ -166,8 +166,7 @@ def test_pair_preserves_receiver_order_and_fdma_wavelengths():
     rover = types.SimpleNamespace(P=np.array([[10.], [20.]]), L=np.array([[1.], [2.]]),
                                   S=np.array([[35.], [45.]]))
     base = types.SimpleNamespace(P=np.array([[30.], [40.]]), L=np.array([[3.], [4.]]))
-    a, b = factors.ReceiverRows(1, 0), factors.ReceiverRows(0, 1)
-    assert a.code(rover, base, 0) + b.code(rover, base, 0) == (20., 30., 10., 40.)
-    assert a.snr(rover, base, 0) + b.snr(rover, base, 0) == (45., 0., 35., 0.)
-    assert a.phase_m(rover, base, 0, LAM_REF) + b.phase_m(rover, base, 0, LAM_TGT) == (
-        2 * LAM_REF, 3 * LAM_REF, LAM_TGT, 4 * LAM_TGT)
+    a = list(factors.sd_observations(rover, base, 1, 0, [LAM_REF], 1))
+    b = list(factors.sd_observations(rover, base, 0, 1, [LAM_TGT], 1))
+    assert a == [(0, -10., 2 * LAM_REF - 3 * LAM_REF, LAM_REF, (45., 0.))]
+    assert b == [(0, -30., LAM_TGT - 4 * LAM_TGT, LAM_TGT, (35., 0.))]

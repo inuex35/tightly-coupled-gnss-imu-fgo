@@ -1,7 +1,6 @@
 """GTSAM factor builders (DDPR, DDCP, SD Doppler, NHC)."""
 
 from dataclasses import dataclass, field
-from typing import NamedTuple
 
 import gtsam
 import numpy as np
@@ -38,20 +37,19 @@ def _snr_var_scale(snr_dbhz):
     return 10.0 ** (delta / 10.0)
 
 
-class ReceiverRows(NamedTuple):
-    """One satellite's row indices in the rover and base observations."""
-    rover: int
-    base: int
-
-    def code(self, obs, obsb, f):
-        return obs.P[self.rover, f], obsb.P[self.base, f]
-
-    def snr(self, obs, obsb, f):
-        return (obs.S[self.rover, f] if hasattr(obs, "S") else 0.0,
-                obsb.S[self.base, f] if hasattr(obsb, "S") else 0.0)
-
-    def phase_m(self, obs, obsb, f, wavelength):
-        return obs.L[self.rover, f] * wavelength, obsb.L[self.base, f] * wavelength
+def sd_observations(obs, obsb, iu, ir, wavelengths, nf):
+    """Yield rover-minus-base code and optional phase in meters, plus both SNRs."""
+    for f in range(min(nf, obs.P.shape[1], obsb.P.shape[1])):
+        pr, pb = obs.P[iu, f], obsb.P[ir, f]
+        if not pr or not pb:
+            continue
+        snr = (obs.S[iu, f] if hasattr(obs, "S") else 0.,
+               obsb.S[ir, f] if hasattr(obsb, "S") else 0.)
+        lam = wavelengths[f] if f < len(wavelengths) else 0.
+        phase = None
+        if lam > 0 and obs.L[iu, f] and obsb.L[ir, f]:
+            phase = obs.L[iu, f] * lam - obsb.L[ir, f] * lam
+        yield f, pr - pb, phase, lam, snr
 
 
 def sd_snr_weight(snrs) -> float:
@@ -202,23 +200,15 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         system = SAT_SYS_ARR[s]
         if system not in obs_sd.sig or s not in ir_map or (system == uGNSS.BDS and _is_bds_geo(s)):
             continue
-        rows = ReceiverRows(iu[i], ir_map[s])
+        rover, base = iu[i], ir_map[s]
         wavelengths = get_wavelengths(obs_sd, s, glo_ch=glo_ch)
-        points = (tc.base_pt, rsb[rows.base, :3], rs[rows.rover, :3])
-        for f in range(tc.nav.nf):
+        points = (tc.base_pt, rsb[base, :3], rs[rover, :3])
+        for f, code, phase, lam, snr in sd_observations(obs, obsb, rover, base, wavelengths, tc.nav.nf):
             if obs_sd.P[i, f] == 0:
                 continue
-            code = rows.code(obs, obsb, f)
-            if 0 in code:
-                continue
-            snr = rows.snr(obs, obsb, f)
             codes, phases = groups.setdefault((system, f), ([], []))
             codes.append((s, points, code, snr))
-            if obs_sd.L[i, f] == 0 or f >= len(wavelengths) or wavelengths[f] <= 0:
-                continue
-            lam = wavelengths[f]
-            phase = rows.phase_m(obs, obsb, f, lam)
-            if 0 not in phase:
+            if phase is not None and obs_sd.L[i, f] != 0:
                 phases.append((s, points, code, snr, phase, lam))
 
     n_dd = 0
@@ -230,7 +220,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
         pf = code_factor(*args)
         for s, points, code, snr in codes:
             bias = add_correction(graph, values, ctx.ifb_key("c", f), glo_ch.get(s, 0)) if is_glo else None
-            add_code(pf, *points, code[0] - code[1], sd_obs_sigma(tc, True, *snr, dt_s), bias)
+            add_code(pf, *points, code, sd_obs_sigma(tc, True, *snr, dt_s), bias)
         graph.add(pf)
         n_dd += len(codes) - 1
 
@@ -238,9 +228,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, obs_sd,
             continue
         cf = phase_factor(*args)
         metadata = []
-        for s, points, code, snr, phase, lam in phases:
-            phase_sd = phase[0] - phase[1]
-            key = ctx.ambiguity_key(s, f, lam, phase_sd, code[0] - code[1])
+        for s, points, code, snr, phase_sd, lam in phases:
+            key = ctx.ambiguity_key(s, f, lam, phase_sd, code)
             sigma = sd_obs_sigma(tc, False, *snr, dt_s)
             bias = add_correction(graph, values, ctx.ifb_key("g", f), glo_ch.get(s, 0)) if is_glo else None
             add_phase(cf, key, lam, *points, phase_sd, sigma, bias)

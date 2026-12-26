@@ -10,8 +10,8 @@ from cssrlib.gnss import sat2prn, uGNSS
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
-from .factors import ReceiverRows, _is_bds_geo, sd_snr_weight, doppler_signal
-from .slip import detect_dop_slip, detect_gf_slip
+from .factors import sd_observations, _is_bds_geo, sd_snr_weight, doppler_signal
+from .slip import SatStateMap, slipped_frequencies
 from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 
 
@@ -60,7 +60,8 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     up = enu_frame(pos0)[0][:, 2]
 
     rows, dop, tow = [], [], []
-    arc_of, last_used, last_gf, last_dop = {}, {}, {}, {}
+    history = SatStateMap()
+    arcs = {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
     for ne, (obs, obsb, _) in enumerate(rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)):
@@ -83,60 +84,36 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
         tb = gn.time2gpst(obsb.t)[1]
         fresh_base, last_tb = tb != last_tb, tb
 
-        slip_gf = set()
-        slip_dop = set()
-        tow_k = tow[-1]
-        for kk, s in enumerate(dd.sat):
-            s, iu = int(s), dd.iu[kk]
-            sys_ = sat2prn(s)[0]
-            if sys_ not in SYSTEMS:
-                continue
-            lams_s = get_wavelengths(obs, s, glo_ch=nav.glo_ch)
-            if detect_gf_slip(obs, iu, s, lams_s, nav.nf, last_gf, gf_jump, epoch_idx=k):
-                slip_gf.add(s)
-            for f in detect_dop_slip(obs, iu, s, nav.nf, tow_k, last_dop):
-                slip_dop.add((s, f))
-
-        def arc(s, f, iu, ir):
-            nonlocal n_arc
-            key = (s, f)
-            slip = (last_used.get(key) != k - 1 or (obs.lli[iu, f] & 1)
-                    or (fresh_base and (obsb.lli[ir, f] & 1))
-                    or s in slip_gf or key in slip_dop)
-            if key not in arc_of or slip:
-                arc_of[key], n_arc = n_arc, n_arc + 1
-            return arc_of[key]
-
         groups = {}
         for i, satellite in enumerate(dd.sat):
             s = int(satellite)
             system = sat2prn(s)[0]
-            if system not in SYSTEMS or dd.el[i] < nav.elmin or (system == uGNSS.BDS and _is_bds_geo(s)):
+            if system not in SYSTEMS:
                 continue
-            pair = ReceiverRows(dd.iu[i], dd.ir[i])
+            iu, ir = dd.iu[i], dd.ir[i]
             wavelengths = get_wavelengths(obs, s, glo_ch=nav.glo_ch)
+            slips = slipped_frequencies(obs, iu, s, wavelengths, nav.nf, tow[-1], history, gf_jump, k)
+            if dd.el[i] < nav.elmin or (system == uGNSS.BDS and _is_bds_geo(s)):
+                continue
             channel = (nav.glo_ch or {}).get(s, 0) if system == uGNSS.GLO else 0
-            for f in range(min(nav.nf, obs.P.shape[1], obsb.P.shape[1])):
-                pr, pb = pair.code(obs, obsb, f)
-                if not pr or not pb:
-                    continue
-                lam = wavelengths[f] if f < len(wavelengths) else 0.
-                cr, cb = pair.phase_m(obs, obsb, f, lam) if lam > 0 else (0., 0.)
-                weight = sd_snr_weight(pair.snr(obs, obsb, f))
+            for f, code, phase, lam, snr in sd_observations(obs, obsb, iu, ir, wavelengths, nav.nf):
+                slip = f in slips or (fresh_base and (obsb.lli[ir, f] & 1))
                 groups.setdefault((system, f), []).append(
-                    (s, pair, lam, weight, channel, pr - pb, cr - cb if cr and cb else None))
+                    (s, iu, ir, lam, sd_snr_weight(snr), channel, code, slip, phase))
 
         for (system, f), group in sorted(groups.items()):
             if len(group) < 2:
                 continue
             use_phase = sum(item[-1] is not None for item in group) >= 2
-            for s, pair, lam, weight, ch, code, phase in group:
+            for s, iu, ir, lam, weight, ch, code, slip, phase in group:
                 a = -1
                 if use_phase and phase is not None:
-                    a = arc(s, f, *pair)
-                    last_used[s, f] = k
+                    last, a = arcs.get((s, f), (None, None))
+                    if slip or last != k - 1:
+                        a, n_arc = n_arc, n_arc + 1
+                    arcs[s, f] = k, a
                 rows.append((k, system, f, s, a, lam, weight, ch, code, phase or 0.,
-                             *dd.rs[pair.rover, :3], *dd.rsb[pair.base, :3]))
+                             *dd.rs[iu, :3], *dd.rsb[ir, :3]))
     out = dict(rows=np.array(rows, dtype=float).reshape(-1, N_COLS),
                dop=np.array(dop, dtype=float).reshape(-1, N_DOP_COLS),
                tow=np.array(tow), rb=rb, pos0=pos0)

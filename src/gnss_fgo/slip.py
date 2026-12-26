@@ -1,5 +1,6 @@
 """Satellite arc bookkeeping and cycle-slip detection."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -26,7 +27,7 @@ class SatState:
 class SatStateMap:
     """Per-signal arc states, slip history and GLONASS bias keys."""
 
-    track: dict = field(default_factory=dict)            # {(sat,f): SatState}
+    track: dict = field(default_factory=lambda: defaultdict(SatState))  # {(sat,f): SatState}
     prev_gf_m: dict = field(default_factory=dict)        # {(sat,fa,fb): gf [m]}
     prev_dop_phi: dict = field(default_factory=dict)     # {(sat,f): (L, D, tow)}
     postfit_jump: dict = field(default_factory=dict)     # {(sat,f): integer jump [cyc]}
@@ -34,12 +35,7 @@ class SatStateMap:
     ifb: dict = field(default_factory=dict)  # (symbol, frequency) -> (key, generation)
 
     def get(self, sat: int, freq: int) -> SatState:
-        key = (int(sat), int(freq))
-        st = self.track.get(key)
-        if st is None:
-            st = SatState()
-            self.track[key] = st
-        return st
+        return self.track[int(sat), int(freq)]
 
 
 def detect_gf_slip(obs, row, s, lams, nf, prev_gf, thres, epoch_idx=None) -> bool:
@@ -87,6 +83,16 @@ def detect_dop_slip(obs, row, s, nf, tow, prev_dop) -> set:
                 if abs((L_val - pL) + 0.5 * (D_val + pD) * dt) > _DOP_SLIP_THRES_CYC:
                     slipped.add(f)
         prev_dop[key] = (L_val, D_val, tow)
+    return slipped
+
+
+def slipped_frequencies(obs, row, sat, wavelengths, nf, tow, history, threshold, epoch=None):
+    """Update both histories even when one detector already reports a slip."""
+    slipped = detect_dop_slip(obs, row, sat, nf, tow, history.prev_dop_phi)
+    if detect_gf_slip(obs, row, sat, wavelengths, nf, history.prev_gf_m, threshold, epoch):
+        return set(range(nf))
+    if hasattr(obs, "lli"):
+        slipped.update(f for f in range(min(nf, obs.lli.shape[1])) if int(obs.lli[row, f]) & 1)
     return slipped
 
 
@@ -143,37 +149,28 @@ def detect_postfit_slips(tc, est, cp_factors):
 def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
     """LLI + multi-freq GF + Doppler-phase slip detection plus outage expiry."""
     nf = tc.nav.nf
-    ns = len(sat)
+    history = tc._sat_states
     reset_keys = set()
-    current_sats = set()
     tow = time2gpst(obs.t)[1] if getattr(obs, "t", None) is not None else None
-
-    for i in range(ns):
-        s = sat[i]
-        lams = get_wavelengths(obs_sd, s, glo_ch=tc.nav.glo_ch)
+    current = set(sat)
+    for s, row in zip(sat, iu):
+        # Track every band before a gap so returning arcs keep their key generations.
         for f in range(nf):
-            current_sats.add((s, f))
-            sat_state = tc._sat_states.get(s, f)
-            sat_state.outage_count = 0
-            if hasattr(obs, 'lli') and f < obs.lli.shape[1] and (int(obs.lli[iu[i], f]) & 1) != 0:
-                reset_keys.add((s, f))
-        if (nf >= 2 and len(lams) >= 2 and
-                detect_gf_slip(obs, iu[i], s, lams, nf,
-                               tc._sat_states.prev_gf_m, tc.cfg.thres_slip)):
-            reset_keys.update((s, f) for f in range(nf))
-        for f in detect_dop_slip(obs, iu[i], s, nf, tow, tc._sat_states.prev_dop_phi):
-            reset_keys.add((s, f))
+            history.get(s, f).outage_count = 0
+        lams = get_wavelengths(obs_sd, s, glo_ch=tc.nav.glo_ch)
+        slips = slipped_frequencies(obs, row, s, lams, nf, tow, history, tc.cfg.thres_slip)
+        reset_keys.update((s, f) for f in slips)
 
-    maxout = tc._sat_states.maxout
-    for key, st in tc._sat_states.track.items():
-        if key not in current_sats:
-            st.outage_count += 1
-            if st.outage_count > maxout:
-                reset_keys.add(key)
+    for key, st in history.track.items():
+        if key[0] in current:
+            continue
+        st.outage_count += 1
+        if st.outage_count > history.maxout:
+            reset_keys.add(key)
 
     n_reset = 0
     for key in reset_keys:
-        sat_st = tc._sat_states.get(*key)
+        sat_st = history.get(*key)
         if sat_st.amb_key is not None:
             sat_st.amb_key = None
             n_reset += 1
