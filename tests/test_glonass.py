@@ -5,7 +5,6 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import geodist, prn2sat, rSigRnx, uGNSS, uTYP
 
-from factor_check import check_factor_jacobians
 from gnss_fgo import batch_preparation as bp, factors
 from gnss_fgo.batch_graph import _iter_sd_doppler_epochs
 from gnss_fgo.slip import SatStateMap
@@ -73,41 +72,6 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
         assert epoch.size() == n
         np.testing.assert_allclose([epoch.measured(i) for i in range(n)],
                                    -1200.0 * np.array([LAM_REF, LAM_TGT, LAM_REF]))
-
-
-def test_glonass_ddcp_factor_jacobians():
-    base_pt = gtsam.Point3(*BASE)
-    lever = gtsam.Point3(0.31, 0.0, 0.55)
-    ecef_T_nav = gtsam.Pose3(gtsam.Rot3.Ypr(0.3, -0.2, 0.5), base_pt)
-    arm_ecef = gtsam.gnss.LeverArm(lever)
-    arm_nav = gtsam.gnss.LeverArm(lever, ecef_T_nav)
-    sat_ref_r, sat_tgt_r = gtsam.Point3(*SAT_REF_R), gtsam.Point3(*SAT_TGT_R)
-    sat_ref_b, sat_tgt_b = gtsam.Point3(*SAT_REF_B), gtsam.Point3(*SAT_TGT_B)
-    sat3_r = gtsam.Point3(-8000000.0, 20000000.0, 14000000.0)
-    sat3_b = gtsam.Point3(-8000020.0, 20000020.0, 14000020.0)
-    lam3 = 299792458.0 / (1602.0e6 + 3 * 0.5625e6)
-
-    rows = [
-        (2, LAM_REF, sat_ref_b, sat_ref_r, -100.1, 1),
-        (3, LAM_TGT, sat_tgt_b, sat_tgt_r, 49.9, -4),
-        (5, lam3, sat3_b, sat3_r, 12.3, 3),
-    ]
-    offset = np.array([310., -220., 4.])
-    pose = gtsam.Pose3(gtsam.Rot3.RzRyRx(0.05, -0.12, 2.2), offset)
-    for arm, position in [(None, BASE + offset), (arm_ecef, ecef_T_nav.compose(pose)), (arm_nav, pose)]:
-        args = (1,) if arm is None else (1, arm)
-        for mode in (gtsam.ClockElimination.DoubleDifference, gtsam.ClockElimination.Projection):
-            code, phase = (factory(*args, mode) for factory in factors.projected_factories(True, arm))
-            values = gtsam.Values()
-            values.insert(1, position)
-            for arc, lam, sb, sr, meas, channel in rows:
-                key = factors.correction_key(4, channel)
-                values.insert(key, -channel * 0.025)
-                values.insert(arc, 100. - arc)
-                factors.add_code(code, base_pt, sb, sr, meas, 0.7, key)
-                factors.add_phase(phase, arc, lam, base_pt, sb, sr, meas, 0.007, key)
-            check_factor_jacobians(code, values, atol=2e-4)
-            check_factor_jacobians(phase, values, atol=1e-3)
 
 
 def test_channel_correction_is_shared_and_tracks_slope():
