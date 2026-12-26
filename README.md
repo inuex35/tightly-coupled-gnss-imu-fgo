@@ -132,32 +132,9 @@ projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
 
 ## Architecture
 
-The GNSS frontend supplies per-satellite wavelengths. Both pipelines use
-GTSAM clock projection per constellation and frequency. For GLONASS, they link
-channel corrections to separate code and phase IFB slopes per band with a
-0.1 mm constraint standard deviation.
-
-Both pipelines build integer cycles with `AmbiguityGraph` and require at least
-five eligible satellites. They test the full MLAMBDA solution first, then
-progressively smaller subsets in Z space. Each candidate needs at least 12
-integer combinations, 99.5% bootstrapped success probability and a passing
-dimension-dependent FFRT ratio. GLONASS ambiguities remain float.
-
-Sequential AR uses GTSAM to condition the pose in the iSAM2 tangent space.
-Only a full fix is held across updates. Batch AR applies the same criteria
-to selected arc covariances. Setting `AR_RATIO` overrides FFRT for both full
-and partial batch candidates. Only integer differences recoverable from the
-fixed combinations can be merged across epochs. An epoch can inherit a FIX
-from other epochs on the same continuous arcs, even when its own `ratio_pass`
-is false. Each epoch still needs at least four independent resolved differences
-across four or more satellites and at most 5 cm of carrier residual spread
-within each resolved component.
-
-Both pipelines convert rover
-Doppler to range rate using each signal's wavelength and SNR-based noise.
-GTSAM projects out the common receiver clock drift once per epoch.
-This requires neither a reference satellite nor base-station Doppler.
-
+- **GNSS:** Shared clock-projected RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
+- **Optimization:** Sequential fixed-lag smoothing (iSAM2) and batch smoothing (GNC-GM), using shared GNSS and NHC factor builders and IMU preintegration.
+- **Ambiguity resolution:** AmbiguityGraph, full and partial MLAMBDA with adaptive FFRT, and fix-and-hold. GLONASS ambiguities remain float.
 
 Flat module layout under `src/gnss_fgo/`:
 
