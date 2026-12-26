@@ -132,7 +132,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
     _append_projected_factors(graph, rows, base, cfg, robust)
     dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        fac = SingleDifferenceDopplerFactor(V(k), dop_robust)
+        fac = SingleDifferenceDopplerFactor(V(k), ClockElimination.Projection, dop_robust)
         fill_sd_doppler(fac, observations, pos0_pt, cfg.tc.dop_sigma0)
         graph.add(fac)
     return graph, init
@@ -244,7 +244,7 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
         idx["dop"].append(graph.size())
         fac = SingleDifferenceDopplerFactorArm(
             X(k), V(k), gnss.LeverArm(lever, gtsam.Point3(*omega[k]), ecef_T_nav),
-            robust)
+            ClockElimination.Projection, robust)
         fill_sd_doppler(fac, observations, ant_ecef[k], cfg.tc.dop_sigma0)
         graph.add(fac)
     return graph, idx

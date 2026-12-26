@@ -18,24 +18,31 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 - **RTK**: Clock projection for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
-- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
+- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift projected out
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
 - **GTSAM**: DD, NHC, and SD Doppler factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html))
 
 ## Results
 
-These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the migration to reference-free code and phase processing.
+Both pipelines use clock projection for pseudorange, carrier phase and rover Doppler.
+We evaluated six [PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives with a
+local GTSAM build and a lever arm of (0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
+
+Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
+below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
+Each total pools all 58,706 epochs across the six drives.
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
 
-| run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
-|-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.45 m | 0.038 m | 0.13 m  | 80.8 % | 91.3 % |  7.19 m |
-| tokyo run2  |  9151 ep  |  0.65 m | 0.031 m | 0.08 m  | 87.0 % | 94.9 % |  6.86 m |
-| tokyo run3  | 15301 ep  |  0.36 m | 0.028 m | 0.07 m  | 91.1 % | 98.1 % |  6.06 m |
-| nagoya run1 |  7651 ep  |  0.53 m | 0.114 m | 0.12 m  | 82.6 % | 93.4 % |  5.95 m |
-| nagoya run2 |  9451 ep  |  1.02 m | 0.216 m | 0.63 m  | 73.9 % | 66.4 % |  4.59 m |
-| nagoya run3 |  5201 ep  |  0.25 m | 0.118 m | 0.14 m  | 74.0 % | 97.4 % |  3.20 m |
+| Drive | Epochs | RMS (m) | Median (m) | FIX RMS (m) | FIX (%) | <50 cm (%) | Max (m) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tokyo run1 | 11,951 | 0.490 | 0.035 | 0.131 | 81.49 | 92.34 | 8.19 |
+| Tokyo run2 | 9,151 | 0.578 | 0.030 | 0.069 | 87.29 | 95.53 | 6.54 |
+| Tokyo run3 | 15,301 | 0.319 | 0.029 | 0.070 | 91.27 | 98.20 | 5.37 |
+| Nagoya run1 | 7,651 | 0.402 | 0.114 | 0.115 | 83.24 | 95.07 | 5.07 |
+| Nagoya run2 | 9,451 | 1.017 | 0.197 | 0.645 | 75.79 | 67.21 | 3.69 |
+| Nagoya run3 | 5,201 | 0.372 | 0.121 | 0.354 | 72.87 | 94.46 | 3.08 |
+| **Total** | 58,706 | 0.572 | 0.054 | 0.279 | 83.49 | 90.86 | 8.19 |
 
 ![tokyo_defaults](docs/tokyo_defaults.png)
 
@@ -43,14 +50,15 @@ These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the
 
 ### Batch (`examples/run_batch_tc.py`) — offline whole-run MAP smoothing (GNC-GM)
 
-| run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
-|-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.16 m | 0.037 m | 0.14 m  | 78.1 % | 96.7 % |  0.75 m |
-| tokyo run2  |  9151 ep  |  0.17 m | 0.031 m | 0.09 m  | 70.9 % | 97.1 % |  1.03 m |
-| tokyo run3  | 15301 ep  |  0.12 m | 0.030 m | 0.06 m  | 75.4 % | 99.2 % |  2.01 m |
-| nagoya run1 |  7651 ep  |  0.37 m | 0.121 m | 0.14 m  | 73.7 % | 97.1 % |  5.26 m |
-| nagoya run2 |  9451 ep  |  0.81 m | 0.196 m | 0.77 m  | 68.9 % | 63.7 % |  2.37 m |
-| nagoya run3 |  5201 ep  |  0.12 m | 0.105 m | 0.11 m  | 70.9 % | 99.3 % |  0.75 m |
+| Drive | Epochs | RMS (m) | Median (m) | FIX RMS (m) | FIX (%) | <50 cm (%) | Max (m) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tokyo run1 | 11,951 | 0.155 | 0.034 | 0.133 | 73.78 | 96.59 | 0.71 |
+| Tokyo run2 | 9,151 | 0.169 | 0.028 | 0.101 | 72.82 | 98.18 | 1.17 |
+| Tokyo run3 | 15,301 | 0.107 | 0.030 | 0.060 | 71.60 | 99.28 | 1.30 |
+| Nagoya run1 | 7,651 | 0.388 | 0.118 | 0.123 | 56.99 | 97.73 | 5.47 |
+| Nagoya run2 | 9,451 | 0.836 | 0.203 | 0.773 | 63.62 | 63.63 | 2.37 |
+| Nagoya run3 | 5,201 | 0.134 | 0.110 | 0.115 | 59.60 | 99.29 | 0.75 |
+| **Total** | 58,706 | 0.382 | 0.051 | 0.315 | 67.98 | 92.62 | 5.47 |
 
 ![tokyo_batch](docs/tokyo_batch.png)
 
@@ -61,12 +69,10 @@ These [PPC-Dataset](https://github.com/taroz/PPC-Dataset) benchmarks predate the
 This repository is Python-only. It uses upstream GTSAM factors directly.
 There is no local C++ extension or `_extra_factors` build step.
 
-GLONASS needs the satellite-difference Python bindings from
-[GTSAM #3034](https://github.com/borglab/gtsam/pull/3034).
-The `gtsam-develop` wheel `4.3.2.dev202612200429` predates those bindings.
-If PyPI still serves that version, [CI](.github/workflows/ci.yml) uses the
-[upstream Linux x86_64 wheel for Python 3.12](https://github.com/borglab/gtsam/actions/runs/51396602992)
-from December 23. See the CI workflow for the download command and SHA-256.
+Use `gtsam-develop>=4.3.2.dev202612251556`. It includes the
+satellite-difference bindings for GLONASS and `ClockElimination.Projection`
+support in both single-difference Doppler factors. Until that build reaches
+PyPI, CI installs the verified Python 3.12 Linux wheel artifact directly.
 
 Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
 
@@ -81,14 +87,23 @@ builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12 && source .venv/bin/activate
-uv pip install --pre 'gtsam-develop>=4.3.2.dev202612231738'  # or the downloaded wheel
+uv pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'
 uv pip install -e .
 ```
 
-Verify the GLONASS bindings in the active environment (use `pixi run python` with pixi):
+Verify the GLONASS and Doppler bindings in the active environment (use `pixi run python` with pixi):
 
 ```bash
 python -c "from gtsam import SatelliteDifferencePseudorangeFactor, SatelliteDifferencePseudorangeFactorArm, SatelliteDifferenceCarrierPhaseFactor, SatelliteDifferenceCarrierPhaseFactorArm"
+python - <<'PY'
+import gtsam as g
+import numpy as np
+
+mode = g.ClockElimination.Projection
+arm = g.gnss.LeverArm(np.zeros(3), np.zeros(3))
+g.SingleDifferenceDopplerFactor(0, mode, None)
+g.SingleDifferenceDopplerFactorArm(1, 0, arm, mode, None)
+PY
 ```
 
 Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
@@ -122,8 +137,10 @@ channel corrections to separate code and phase IFB slopes per band with a
 arc covariances onto these cycles and merges consistent integer constraints
 across epochs. A batch FIX requires at least four independent differences
 and four satellites. The residual spread within each resolved component must
-be at most 5 cm. GLONASS ambiguities remain float. Doppler still uses explicit
-satellite differences in both pipelines.
+be at most 5 cm. GLONASS ambiguities remain float. Both pipelines convert rover
+Doppler to range rate using each signal's wavelength and SNR-based noise.
+GTSAM projects out the common receiver clock drift once per epoch.
+This requires neither a reference satellite nor base-station Doppler.
 
 
 Flat module layout under `src/gnss_fgo/`:
