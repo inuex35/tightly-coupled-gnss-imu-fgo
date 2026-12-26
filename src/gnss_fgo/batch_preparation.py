@@ -10,7 +10,7 @@ from cssrlib.gnss import sat2prn, uGNSS
 from cssrlib.rtk import rtkpos
 
 from .config import _TC_DEFAULTS
-from .factors import ReceiverRows, _is_bds_geo, sd_snr_weight, doppler_observation
+from .factors import ReceiverRows, _is_bds_geo, sd_snr_weight, doppler_signal
 from .slip import detect_dop_slip, detect_gf_slip
 from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 
@@ -39,9 +39,10 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
         el = np.arcsin(los @ up / np.linalg.norm(los))
         if el < elmin:
             continue
-        row = doppler_observation(obs, obs, rs, vs, i, s, glo_ch, obs.D.shape[1])
-        if row is not None:
-            out.append((k, s, row.hz, row.wavelength, el, *row.position, *row.velocity, row.snr))
+        signal = doppler_signal(obs, obs, i, s, glo_ch, obs.D.shape[1])
+        if signal is not None:
+            hz, wavelength, snr = signal
+            out.append((k, s, hz, wavelength, el, *rs[i, :3], *vs[i, :3], snr))
 
 
 def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,

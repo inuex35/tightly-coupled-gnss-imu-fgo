@@ -22,7 +22,7 @@ def _env(name, default):
         raise ValueError(f"{name}={raw!r} must be of type {type(default).__name__}") from None
 
 
-def _lever_arm():
+def lever_arm_from_env():
     values = np.array([float(x) for x in os.getenv("LEVER_ARM", "0.31,0,0.55").split(",")])
     return np.repeat(values, 3) if values.size == 1 else values
 
@@ -76,7 +76,7 @@ class BatchConfig:
     """Batch-only runtime options; GNSS/IMU/NHC physics are shared via ``tc``."""
 
     tc: TcConfig = field(default_factory=TcConfig.from_env)
-    lever: np.ndarray = field(default_factory=_lever_arm)
+    lever: np.ndarray = field(default_factory=lever_arm_from_env)
     solver: str = field(default_factory=lambda: _env("BATCH_SOLVER", "auto"))
     max_iters: int = field(default_factory=lambda: _env("BATCH_MAX_ITERS", 200))
     lambda_workers: int = field(default_factory=lambda: _env("AR_LAMBDA_WORKERS", 0))  # 0 = all cores, 1 = serial

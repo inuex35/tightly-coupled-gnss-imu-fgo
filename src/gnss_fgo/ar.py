@@ -105,42 +105,28 @@ def _resolve(tc, sat, el, active, key_pose):
     if len(amb_graph.cycleBasis()) < _MIN_FIX:
         return 0, None
 
-    try:
-        cond = ManifoldAmbiguityConditioner(amb_graph, isam2, est, [key_pose])
-        res = cond.resolve_partial(partial_params())
-    except (RuntimeError, IndexError, ValueError):
+    cond = ManifoldAmbiguityConditioner(amb_graph, isam2, est, [key_pose])
+    res = cond.resolve_partial(partial_params())
+    if res.fixed:
+        state = res.targetState
+    elif os.environ.get("USE_BIE", "1") != "0":
+        state = cond.resolve_hybrid(int(os.environ.get("BIE_K", "10"))).bieState()
+    else:
         return 0, None
 
-    if not res.fixed:
-        if os.environ.get("USE_BIE", "1") != "0":
-            k_best = int(os.environ.get("BIE_K", "10"))
-            try:
-                hyb = cond.resolve_hybrid(k_best)
-                return 0, tc._antenna_ecef(cond.retract(hyb.bieState()).atPose3(key_pose))
-            except (RuntimeError, IndexError, ValueError):
-                pass
-        return 0, None
-
-    fixed_pos = tc._antenna_ecef(cond.retract(res.targetState).atPose3(key_pose))
-
-    if tc.nav.armode >= 2 and res.numFixed == res.numTotal:
+    position = tc._antenna_ecef(cond.retract(state).atPose3(key_pose))
+    if res.fixed and tc.nav.armode >= 2 and res.numFixed == res.numTotal:
         integers = np.rint(np.linalg.solve(res.zTransform, res.fixedZ))
         tc._pending_hold_factors.extend(_hold_constraints(amb_graph, integers))
-    return int(res.numFixed), fixed_pos
+    return int(res.numFixed) if res.fixed else 0, position
 
 
 def run_ar(tc, sat, el, active, key_pose):
-    """Run Z-space PAR and mark a successful integer fix."""
+    """Return the number of fixed combinations and the FIX or BIE position."""
     if tc.nav.armode == 0:
         return 0, None
     try:
-        n_fixed, fixed_pos = _resolve(tc, sat, el, active, key_pose)
+        return _resolve(tc, sat, el, active, key_pose)
     except Exception as ex:
         _log.warning("run_ar failed: %s", ex)
         return 0, None
-    if n_fixed <= 0:
-        return 0, fixed_pos
-    if fixed_pos is None:
-        return 0, None
-    tc.nav.smode = 4
-    return n_fixed, fixed_pos

@@ -48,8 +48,7 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
         if len(new):
             m0 = len(front)
             front.extend(new.tolist())
-            for q, c in enumerate(new.tolist()):
-                pos[c] = m0 + q
+            pos.update(zip(new, range(m0, len(front))))
             G = np.zeros((len(front), len(front)))
             G[:m0, :m0] = F
             F = G
@@ -63,24 +62,25 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
         Acho = cho_factor(F[np.ix_(ei, ei)], lower=True)
         B = F[np.ix_(ri, ei)]
         E_cols, R_cols = [front[q] for q in ei], [front[q] for q in ri]
-        steps.append((E_cols, R_cols, Acho, B))
-        F = F[np.ix_(ri, ri)] - B @ cho_solve(Acho, B.T)
+        W = cho_solve(Acho, B.T)
+        steps.append((E_cols, R_cols, Acho, W))
+        F = F[np.ix_(ri, ri)] - B @ W
         front = list(R_cols)
         pos = {c: q for q, c in enumerate(front)}
 
     out, sig_cols, Sig = {}, [], np.zeros((0, 0))
     for k in range(n_ep - 1, -1, -1):
-        E_cols, R_cols, Acho, B = steps[k]
+        E_cols, R_cols, Acho, W = steps[k]
+        S_EE = cho_solve(Acho, np.eye(len(E_cols)))
         if R_cols:
             spos = {c: q for q, c in enumerate(sig_cols)}
             idx = np.array([spos[c] for c in R_cols])
             S_RR = Sig[np.ix_(idx, idx)]
-            W = cho_solve(Acho, B.T)
             S_ER = -W @ S_RR
-            S_EE = cho_solve(Acho, np.eye(len(E_cols))) - S_ER @ W.T
+            S_EE -= S_ER @ W.T
             Sig = np.block([[S_EE, S_ER], [S_ER.T, S_RR]])
         else:
-            Sig = cho_solve(Acho, np.eye(len(E_cols)))
+            Sig = S_EE
         sig_cols = E_cols + R_cols
         if k in epoch_cols:
             spos = {c: q for q, c in enumerate(sig_cols)}
