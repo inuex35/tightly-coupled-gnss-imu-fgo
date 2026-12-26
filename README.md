@@ -68,67 +68,24 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
-This repository is Python-only. It uses upstream GTSAM factors directly.
-There is no local C++ extension or `_extra_factors` build step.
-
-Use `gtsam-develop>=4.3.2.dev202612251556`. It includes the
-satellite-difference bindings for GLONASS and `ClockElimination.Projection`
-support in both single-difference Doppler factors. Until that build reaches
-PyPI, CI installs the verified Python 3.12 Linux wheel artifact directly.
-
-Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
-
-```bash
-pixi install
-pixi run install-py
-```
-
-Or with `uv` on Ubuntu 24.04. The `cssrlib` dependency in `pyproject.toml`
-builds its own C++ backend and requires Eigen 3.4 and a C++20 compiler.
+On Ubuntu (Python 3.12):
 
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
-uv venv --python 3.12 && source .venv/bin/activate
+uv venv --python 3.12
+source .venv/bin/activate
 uv pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'
 uv pip install -e .
 ```
 
-Verify the GLONASS and Doppler bindings in the active environment (use `pixi run python` with pixi):
+Run sequential or batch processing:
 
 ```bash
-python -c "from gtsam import SatelliteDifferencePseudorangeFactor, SatelliteDifferencePseudorangeFactorArm, SatelliteDifferenceCarrierPhaseFactor, SatelliteDifferenceCarrierPhaseFactorArm"
-python - <<'PY'
-import gtsam as g
-import numpy as np
-
-mode = g.ClockElimination.Projection
-arm = g.gnss.LeverArm(np.zeros(3), np.zeros(3))
-g.SingleDifferenceDopplerFactor(0, mode, None)
-g.SingleDifferenceDopplerFactorArm(1, 0, arm, mode, None)
-PY
+LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv
+LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.nav imu.csv
 ```
 
-Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
-
-```bash
-LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv reference.csv
-LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py    rover.obs base.obs base.nav imu.csv reference.csv
-```
-
-Or call the batch pipeline from Python:
-
-```python
-from gnss_fgo.batch import load_imu_csv, prepare, run_batch
-
-meas = prepare("rover.obs", "base.obs", "base.nav")
-res = run_batch(meas, load_imu_csv("imu.csv"))  # res["tc_fix"], res["fix"]
-```
-
-Batch cache version 3 stores one row per satellite and signal, with Doppler
-columns matched by carrier band. Rebuild older caches (including version 2) to
-apply the corrected Doppler and cycle-slip preparation. Set `CACHE` to a new
-path to regenerate observations from RINEX. The output `cp_res` contains one
-projected residual in meters per carrier row (`ARC >= 0`), including GLONASS.
+Rebuild existing batch caches for cache version 3.
 
 ## Architecture
 
