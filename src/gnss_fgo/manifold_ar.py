@@ -3,11 +3,13 @@
 import gtsam
 import numpy as np
 
+from .factors import AmbiguityGraph, MLAMBDA
+
 
 class ManifoldAmbiguityConditioner:
     """Share one linearization and its tangent coordinates across AR attempts."""
 
-    def __init__(self, graph: gtsam.AmbiguityGraph, source, values: gtsam.Values, target_keys):
+    def __init__(self, graph: AmbiguityGraph, source, values: gtsam.Values, target_keys):
         self.graph = graph
         self.targets = list(target_keys)
         if not self.targets or len(set(self.targets)) != len(self.targets):
@@ -42,14 +44,14 @@ class ManifoldAmbiguityConditioner:
 
     def resolve(self):
         return self.graph.resolve(self.isam, self.float_values, self.targets, True,
-                                  gtsam.LatticeReduction.MLAMBDA)
+                                  MLAMBDA)
 
     def resolve_partial(self, params):
         return self.graph.resolvePartial(self.isam, self.float_values, self.targets, params)
 
     def resolve_hybrid(self, k_best):
         return self.graph.resolveHybrid(self.isam, self.float_values, self.targets, k_best,
-                                        gtsam.LatticeReduction.MLAMBDA)
+                                        MLAMBDA)
 
     def retract(self, target_state):
         """Add the correction to the current delta before a single retraction."""

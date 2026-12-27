@@ -6,9 +6,15 @@ import gtsam
 import numpy as np
 from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS, uTYP
 
-from gtsam import ClockElimination, gnss
-
 from .utils import CAUCHY_K, get_wavelengths, matching_signal_column
+
+# GTSAM exposes measurement models under gnss and factors at the top level.
+# Keep the binding paths here for both solvers and ambiguity resolution.
+LeverArm = gtsam.gnss.LeverArm
+AmbiguityGraph = gtsam.AmbiguityGraph
+AmbiguityEdge = gtsam.AmbiguityEdge
+GnssPartialAmbiguityParams = gtsam.GnssPartialAmbiguityParams
+MLAMBDA = gtsam.LatticeReduction.MLAMBDA
 
 AMB_GAUGE_SIGMA = 30.0  # loose SD ambiguity prior [cycles]
 IFB_PRIOR_SIGMA = {"c": 2.0, "g": 0.5}  # GLONASS code and phase [m/channel]
@@ -144,9 +150,9 @@ def projected_band(key, arm, glo, robust, codes, phases):
     keys = (key,) if arm is None else (key, arm)
     code, phase = _projected_factories(glo, arm)
     if len(codes) >= 2:
-        yield False, code(*keys, ClockElimination.Projection, robust), codes
+        yield False, code(*keys, gtsam.ClockElimination.Projection, robust), codes
     if len(phases) >= 2:
-        yield True, phase(*keys, ClockElimination.Projection, robust), phases
+        yield True, phase(*keys, gtsam.ClockElimination.Projection, robust), phases
 
 
 def correction_key(slope, channel):
@@ -171,18 +177,18 @@ def add_correction(graph, values, slope, channel):
 
 def add_code(factor, base, sat_base, sat_rover, measured, sigma, correction=None):
     if correction is None:
-        factor.add(gnss.DifferencedPseudorange(base, sat_base, sat_rover), measured, sigma)
+        factor.add(gtsam.gnss.DifferencedPseudorange(base, sat_base, sat_rover), measured, sigma)
     else:
         # Restore the known base range (including Earth rotation) to the receiver SD.
-        factor.add(correction, gnss.Pseudorange(sat_rover), measured + geodist(sat_base, base)[0], sigma)
+        factor.add(correction, gtsam.gnss.Pseudorange(sat_rover), measured + geodist(sat_base, base)[0], sigma)
 
 
 def add_phase(factor, key, wavelength, base, sat_base, sat_rover, measured, sigma, correction=None):
     if correction is None:
-        model = gnss.DifferencedCarrierPhase(wavelength, base, sat_base, sat_rover)
+        model = gtsam.gnss.DifferencedCarrierPhase(wavelength, base, sat_base, sat_rover)
         factor.add(key, model, measured, sigma)
     else:
-        model = gnss.CarrierPhase(wavelength, sat_rover)
+        model = gtsam.gnss.CarrierPhase(wavelength, sat_rover)
         factor.add(correction, key, model, measured + geodist(sat_base, base)[0], sigma)
 
 
@@ -197,7 +203,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
         return 0, {}, []
     obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
-    arm = gnss.LeverArm(tc.lever_arm, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm, tc.ecef_T_nav)
     robust = _scalar_cauchy()
     glo_ch = tc.nav.glo_ch or {}
     dt_s = float(tc._epoch_dt)
@@ -268,13 +274,13 @@ def doppler_signal(obs, i, sat, glo_ch, nf):
 
 def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *, pose_key=None, arm=None):
     """Project receiver drift after converting each satellite's Doppler shift to m/s."""
-    args = (ClockElimination.Projection, robust)
+    args = (gtsam.ClockElimination.Projection, robust)
     if arm is None:
         factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, *args)
     else:
         factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, *args)
     for position, velocity, hz, wavelength, snr in rows:
-        model = gnss.RangeRate(position, velocity, receiver, 0.0)
+        model = gtsam.gnss.RangeRate(position, velocity, receiver, 0.0)
         factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
     return factor
 
@@ -298,7 +304,7 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
     if len(rows) < 2:
         return
 
-    arm = gnss.LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
     graph.add(doppler_factor(tc.Vel(key_idx), rows, pred_ecef, tc.cfg.dop_sigma0,
                              _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm))
     info['doppler_sd_n'] = len(rows)

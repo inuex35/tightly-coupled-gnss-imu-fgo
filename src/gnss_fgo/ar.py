@@ -3,10 +3,10 @@
 import logging
 import os
 
-import gtsam
 import numpy as np
 from cssrlib.gnss import sat2prn, uGNSS
 
+from .factors import AmbiguityEdge, AmbiguityGraph, GnssPartialAmbiguityParams, MLAMBDA
 from .manifold_ar import ManifoldAmbiguityConditioner
 
 _log = logging.getLogger(__name__)
@@ -40,9 +40,9 @@ def ffrt_ratio_threshold(nb: int, p0: float = _FFRT_P0,
 
 def partial_params(ratio=None):
     """Use the same success and ratio tests for full and partial fixes."""
-    params = gtsam.GnssPartialAmbiguityParams(
+    params = GnssPartialAmbiguityParams(
         _PAR_P0, _FFRT_MAX_RATIO if ratio is None else ratio, _MIN_FIX,
-        gtsam.LatticeReduction.MLAMBDA)
+        MLAMBDA)
     if ratio is None:
         params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(nb)
     return params
@@ -64,8 +64,8 @@ def _ambiguity_bands(keys, elevations, el_mask):
 
 def ambiguity_graph(bands):
     """Represent each receiver-differenced ambiguity by one parallel edge."""
-    return gtsam.AmbiguityGraph([gtsam.AmbiguityEdge(0, 0, band, key)
-                                 for band, keys in enumerate(bands) for key in keys])
+    return AmbiguityGraph([AmbiguityEdge(0, 0, band, key)
+                           for band, keys in enumerate(bands) for key in keys])
 
 
 def cycle_indices(basis):
