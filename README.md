@@ -16,15 +16,15 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## What's inside
 
-- **RTK**: Clock projection for rover-minus-base pseudorange and carrier phase
+- **RTK**: Satellite differences for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
-- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift projected out
+- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift removed by differencing
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
 - **GTSAM**: DD, NHC, and SD Doppler factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html))
 
 ## Results
 
-Both pipelines use clock projection for pseudorange, carrier phase and rover Doppler.
+For pseudorange, carrier phase and rover Doppler, both pipelines use the first satellite in each group as the reference. GTSAM accounts for the correlation introduced by the shared reference.
 We evaluated six [PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives with a
 local GTSAM build and a lever arm of (0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
 
@@ -68,13 +68,15 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
+Use a GTSAM develop build with correlated reference differences. Until a matching wheel is published, install the Python bindings from that source build instead of the GTSAM wheel below.
+
 On Ubuntu (Python 3.12):
 
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12
 source .venv/bin/activate
-uv pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'
+uv pip install --pre --upgrade gtsam-develop
 uv pip install -e .
 ```
 
@@ -87,7 +89,7 @@ LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.na
 
 ## Architecture
 
-- **GNSS:** Shared clock-projected RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
+- **GNSS:** Correlated reference-difference RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
 - **Optimization:** Sequential fixed-lag smoothing (iSAM2) and batch smoothing (GNC-GM), using shared GNSS and NHC factor builders and IMU preintegration.
 - **Ambiguity resolution:** AmbiguityGraph, full and partial MLAMBDA with adaptive FFRT, and fix-and-hold. GLONASS ambiguities remain float.
 

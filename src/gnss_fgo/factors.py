@@ -68,7 +68,7 @@ def sd_obs_sigma(tc, is_pseudorange, snr_r, snr_b, dt_s):
 
 
 def _is_bds_geo(prn_sat: int) -> bool:
-    """True for BeiDou GEO slots (C1-C5, C59-C63) — excluded from projection."""
+    """True for BeiDou GEO slots (C1-C5, C59-C63) — excluded from differencing."""
     prn = sat2prn(prn_sat)[1]
     return prn <= 5 or 59 <= prn <= 63
 
@@ -134,7 +134,7 @@ class _DdGraphCtx:
         return key
 
 
-def _projected_factories(glo, arm):
+def _dd_factories(glo, arm):
     """Select code and phase factors for point or lever-arm measurements."""
     if glo:
         if arm is None:
@@ -145,14 +145,19 @@ def _projected_factories(glo, arm):
     return gtsam.DoubleDifferencePseudorangeFactorArm, gtsam.DoubleDifferenceCarrierPhaseFactorArm
 
 
-def projected_band(key, arm, glo, robust, codes, phases):
-    """Create a separate clock projection for each usable observation type."""
+def dd_band(key, arm, glo, robust, codes, phases):
+    """Create a separate reference-difference factor for each usable observation type."""
     keys = (key,) if arm is None else (key, arm)
-    code, phase = _projected_factories(glo, arm)
+    code, phase = _dd_factories(glo, arm)
     if len(codes) >= 2:
-        yield False, code(*keys, gtsam.ClockElimination.Projection, robust), codes
+        yield False, code(*keys, robust), codes
     if len(phases) >= 2:
-        yield True, phase(*keys, gtsam.ClockElimination.Projection, robust), phases
+        yield True, phase(*keys, robust), phases
+
+
+def relative_residuals(differences):
+    """Recover satellite order from GTSAM's reference-minus-target errors."""
+    return np.r_[0., -np.asarray(differences).ravel()]
 
 
 def correction_key(slope, channel):
@@ -198,7 +203,7 @@ def _scalar_cauchy():
 
 
 def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estimate=None):
-    """Project out one clock per constellation, frequency and observation type."""
+    """Eliminate one clock per constellation, frequency and observation type."""
     if obsb is None or dd.obs_sd is None:
         return 0, {}, []
     obs_sd = dd.obs_sd
@@ -228,7 +233,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
     n_dd = 0
     for (system, f), (codes, phases) in sorted(groups.items()):
         glo = system == uGNSS.GLO
-        for is_phase, factor, rows in projected_band(key_pose, arm, glo, robust, codes, phases):
+        for is_phase, factor, rows in dd_band(key_pose, arm, glo, robust, codes, phases):
             metadata = []
             for s, points, code, snr, phase, lam in rows:
                 sigma = sd_obs_sigma(tc, not is_phase, *snr, dt_s)
@@ -273,12 +278,11 @@ def doppler_signal(obs, i, sat, glo_ch, nf):
 
 
 def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *, pose_key=None, arm=None):
-    """Project receiver drift after converting each satellite's Doppler shift to m/s."""
-    args = (gtsam.ClockElimination.Projection, robust)
+    """Eliminate receiver drift after converting each satellite's Doppler shift to m/s."""
     if arm is None:
-        factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, *args)
+        factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, robust)
     else:
-        factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, *args)
+        factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, robust)
     for position, velocity, hz, wavelength, snr in rows:
         model = gtsam.gnss.RangeRate(position, velocity, receiver, 0.0)
         factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
@@ -293,7 +297,7 @@ def unbiased_gyro(tc, gyro_mean):
 
 
 def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
-    """Project out the common receiver drift for this epoch."""
+    """Eliminate the common receiver drift for this epoch."""
     if dd.obs_sd is None:
         return
     rows = []

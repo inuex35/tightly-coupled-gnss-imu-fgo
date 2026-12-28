@@ -20,18 +20,9 @@ jobs:
           pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
         run: python -m pyflakes src/gnss_fgo/ tests/ examples/
-      - name: Install GTSAM with satellite-difference bindings
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Install GTSAM with correlated reference differences
         run: |
-          # Use the upstream Linux wheel until the full platform matrix publishes to PyPI.
-          if ! pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'; then
-            gh run download 51810640116 -R borglab/gtsam \
-              -n cibw-wheels-cp312-manylinux_x86_64 -D "$RUNNER_TEMP/wheels"
-            cd "$RUNNER_TEMP/wheels"
-            wheel=gtsam_develop-4.3.2.dev202612251556-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
-            echo "ccec214ece19bee743aaf58d81394fbdcc857cc1dd284a815fa78b8c40de4321  $wheel" | sha256sum -c -
-            pip install "$wheel"
-          fi
+          pip install --pre --upgrade gtsam-develop
+          python -c "import gtsam; assert gtsam.SingleDifferenceDopplerFactor(0, None).dim() == 0"
       - name: Unit tests
         run: pytest tests/ -v -s

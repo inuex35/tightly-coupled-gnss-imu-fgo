@@ -14,7 +14,7 @@ class _Factor:
         self.res = res
 
     def unwhitenedError(self, _est):
-        return np.array(self.res) / SIG
+        return self.res[0] - np.array(self.res[1:])
 
 
 def _tc():
@@ -53,6 +53,7 @@ def test_single_epoch_jump_is_flagged_not_reset():
     tc = _tc()
     flagged, reset = detect_postfit_slips(tc, None, _cp({2: LAM, 3: 0.0, 4: 0.001}))
     assert flagged == {(2, 0)} and not reset
+    assert tc._sat_states.postfit_jump == {(2, 0): 1}
     assert tc._sat_states.get(2, 0).amb_key == 102
 
 

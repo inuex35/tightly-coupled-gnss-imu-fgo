@@ -312,7 +312,7 @@ def validate_fix(rows, accepted, cp_res, n_ep,
     sat_sets = [set() for _ in range(n_ep)]
     phase = rows[rows[:, ARC] >= 0]
     if len(cp_res) != len(phase):
-        raise ValueError("Projected residual count differs from carrier observation count")
+        raise ValueError("Phase residual count differs from carrier observation count")
     offset = 0
     for band in observation_groups(phase):
         residuals = cp_res[offset:offset + len(band)]
