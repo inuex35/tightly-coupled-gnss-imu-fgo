@@ -145,14 +145,16 @@ def _dd_factories(glo, arm):
     return gtsam.DoubleDifferencePseudorangeFactorArm, gtsam.DoubleDifferenceCarrierPhaseFactorArm
 
 
-def dd_band(key, arm, glo, robust, codes, phases):
+def dd_band(key, arm, glo, robust, codes, phases, *, ecef_T_nav=None):
     """Create a separate reference-difference factor for each usable observation type."""
-    keys = (key,) if arm is None else (key, arm)
+    args = (key,) if arm is None else (key, arm)
+    if ecef_T_nav is not None:
+        args += (ecef_T_nav,)
     code, phase = _dd_factories(glo, arm)
     if len(codes) >= 2:
-        yield False, code(*keys, robust), codes
+        yield False, code(*args, robust), codes
     if len(phases) >= 2:
-        yield True, phase(*keys, robust), phases
+        yield True, phase(*args, robust), phases
 
 
 def relative_residuals(differences):
@@ -208,7 +210,7 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
         return 0, {}, []
     obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
-    arm = LeverArm(tc.lever_arm, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm)
     robust = _scalar_cauchy()
     glo_ch = tc.nav.glo_ch or {}
     dt_s = float(tc._epoch_dt)
@@ -233,7 +235,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
     n_dd = 0
     for (system, f), (codes, phases) in sorted(groups.items()):
         glo = system == uGNSS.GLO
-        for is_phase, factor, rows in dd_band(key_pose, arm, glo, robust, codes, phases):
+        for is_phase, factor, rows in dd_band(
+                key_pose, arm, glo, robust, codes, phases, ecef_T_nav=tc.ecef_T_nav):
             metadata = []
             for s, points, code, snr, phase, lam in rows:
                 sigma = sd_obs_sigma(tc, not is_phase, *snr, dt_s)
@@ -277,12 +280,14 @@ def doppler_signal(obs, i, sat, glo_ch, nf):
     return None
 
 
-def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *, pose_key=None, arm=None):
+def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *,
+                   pose_key=None, arm=None, ecef_T_nav=None):
     """Eliminate receiver drift after converting each satellite's Doppler shift to m/s."""
+    args = (robust,) if ecef_T_nav is None else (ecef_T_nav, robust)
     if arm is None:
-        factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, robust)
+        factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, *args)
     else:
-        factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, robust)
+        factor = gtsam.SingleDifferenceDopplerFactorArm(pose_key, velocity_key, arm, *args)
     for position, velocity, hz, wavelength, snr in rows:
         model = gtsam.gnss.RangeRate(position, velocity, receiver, 0.0)
         factor.add(model, -hz * wavelength, sigma0 * np.sqrt(_snr_var_scale(snr)))
@@ -308,9 +313,10 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
     if len(rows) < 2:
         return
 
-    arm = LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm, omega)
     graph.add(doppler_factor(tc.Vel(key_idx), rows, pred_ecef, tc.cfg.dop_sigma0,
-                             _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm))
+                             _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm,
+                             ecef_T_nav=tc.ecef_T_nav))
     info['doppler_sd_n'] = len(rows)
 
 

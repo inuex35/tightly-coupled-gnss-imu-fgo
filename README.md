@@ -68,7 +68,7 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
-Use a GTSAM develop build with correlated reference differences. Until a matching wheel is published, install the Python bindings from that source build instead of the GTSAM wheel below.
+Use a GTSAM develop build with correlated reference differences and factor-level navigation frame transforms. Until a matching wheel is published, install the Python bindings from that source build instead of the GTSAM wheel below.
 
 On Ubuntu (Python 3.12):
 

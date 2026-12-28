@@ -27,7 +27,7 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
         nav=types.SimpleNamespace(nf=1, glo_ch=glo_ch, el=np.full(250, 0.8)),
         cfg=types.SimpleNamespace(err_a=0.001, err_eratio_pr=100.0, amb_rw_sigma=0.001, dop_sigma0=0.03),
         _epoch_dt=0.2, _sat_states=SatStateMap(),
-        base_pt=gtsam.Point3(0.0, 0.0, 0.0), ecef_T_nav=gtsam.Pose3(),
+        base_pt=gtsam.Point3(0.0, 0.0, 0.0), ecef_T_nav=gtsam.Pose3(gtsam.Rot3.Yaw(0.4), BASE),
         N=lambda s, f, gen=0: gtsam.symbol('N', ((int(s) << 12) | (int(f) << 8) | int(gen))),
         _noise1=lambda s: gtsam.noiseModel.Isotropic.Sigma(1, s),
     )
@@ -46,6 +46,10 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     n_dd, active, _ = factors.build_dd_factors(
         tc, graph, values, obs, obsb, dd,
         gtsam.symbol('x', 0))
+    for cls in (gtsam.SatelliteDifferencePseudorangeFactorArm,
+                gtsam.SatelliteDifferenceCarrierPhaseFactorArm):
+        factor, = (graph.at(i) for i in range(graph.size()) if isinstance(graph.at(i), cls))
+        assert factor.ecefTnav().equals(tc.ecef_T_nav, 1e-10)
     assert n_dd == 4
     assert not active
     assert all(values.exists(tc.N(s, 0)) for s in sats)
@@ -73,6 +77,8 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     bp._doppler_rows(batch_dop, 0, obs, rs, vs, np.zeros(3), np.array([1.0, 0.0, 0.0]), 0.0, glo_ch=glo_ch)
     _, rows = next(_iter_sd_doppler_epochs(np.asarray(batch_dop), 1))
     batch = factors.doppler_factor(0, rows, np.zeros(3), tc.cfg.dop_sigma0)
+    assert graph.at(0).ecefTnav().equals(tc.ecef_T_nav, 1e-10)
+    assert batch.ecefTnav() is None
     for fac in (graph.at(0), batch):
         assert fac.dim() == n - 1
         epoch = fac.epoch()

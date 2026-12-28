@@ -57,13 +57,13 @@ def add_ambiguities(graph, init, rows, sig_amb=AMB_GAUGE_SIGMA):
             prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
 
 
-def _append_dd_factors(graph, rows, base, cfg, robust, arm=None, cp_blocks=None):
+def _append_dd_factors(graph, rows, base, cfg, robust, *, arm=None, ecef_T_nav=None, cp_blocks=None):
     """Eliminate a shared clock independently for code and phase in each band."""
     for group in observation_groups(rows):
         k, system, freq = map(int, group[0, :3])
         glo = system == uGNSS.GLO
         phases = group[group[:, ARC] >= 0]
-        for phase, factor, obs in dd_band(X(k), arm, glo, robust, group, phases):
+        for phase, factor, obs in dd_band(X(k), arm, glo, robust, group, phases, ecef_T_nav=ecef_T_nav):
             sigmas = obs[:, WEIGHT] * (cfg.sig_cp if phase else cfg.sig_pr)
             for r, sigma in zip(obs, sigmas):
                 points = (base, r[SAT_BASE], r[SAT_ROVER])
@@ -204,12 +204,13 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
     graph = gtsam.NonlinearFactorGraph(base_graph)
 
     cp_blocks = []
-    _append_dd_factors(graph, rows, base, cfg, robust, LeverArm(lever, ecef_T_nav), cp_blocks)
+    _append_dd_factors(graph, rows, base, cfg, robust, arm=LeverArm(lever),
+                       ecef_T_nav=ecef_T_nav, cp_blocks=cp_blocks)
 
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        arm = LeverArm(lever, omega[k], ecef_T_nav)
+        arm = LeverArm(lever, omega[k])
         graph.add(doppler_factor(V(k), observations, ant_ecef[k], cfg.tc.dop_sigma0,
-                                 robust, pose_key=X(k), arm=arm))
+                                 robust, pose_key=X(k), arm=arm, ecef_T_nav=ecef_T_nav))
     return graph, cp_blocks
 
 
