@@ -331,4 +331,4 @@ def nhc_factory(cfg):
     if lever.shape != (3,) or not np.isfinite(lever).all():
         raise ValueError("NHC_LEVER requires three finite FLU coordinates in meters")
     noise = gtsam.noiseModel.Diagonal.Sigmas(sigmas)
-    return lambda pose, vel, mount, omega: gtsam.NhcFactorCalib(pose, vel, mount, omega, lever, noise)
+    return lambda pose, vel, mount, omega: gtsam.NhcFactor(pose, vel, omega, lever, mount, noise)

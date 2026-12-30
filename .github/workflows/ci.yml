@@ -17,12 +17,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libeigen3-dev ninja-build
+          pip install --pre --upgrade gtsam-develop
           pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
         run: python -m pyflakes src/gnss_fgo/ tests/ examples/
-      - name: Install GTSAM with correlated reference differences
-        run: |
-          pip install --pre --upgrade gtsam-develop
-          python -c "import gtsam; assert gtsam.SingleDifferenceDopplerFactor(0, None).dim() == 0"
       - name: Unit tests
         run: pytest tests/ -v -s

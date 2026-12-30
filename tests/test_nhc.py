@@ -3,7 +3,7 @@ import gtsam
 import numpy as np
 import pytest
 
-from gnss_fgo.batch_graph import build_tc_backbone
+from gnss_fgo.batch_graph import MOUNT, build_tc_backbone
 from gnss_fgo.batch_preparation import N_COLS
 from gnss_fgo.config import BatchConfig, TcConfig
 
@@ -16,7 +16,7 @@ def backbone(**settings):
     imu = tow, np.zeros((5, 3)), np.tile([0., 0., 0.5], (5, 1))
     cfg = BatchConfig(tc=TcConfig(**settings), lever=np.zeros(3))
     graph, values, _, _ = build_tc_backbone(meas, imu, antenna, cfg)
-    nhc = [graph.at(i) for i in range(graph.size()) if isinstance(graph.at(i), gtsam.NhcFactorCalib)]
+    nhc = [graph.at(i) for i in range(graph.size()) if isinstance(graph.at(i), gtsam.NhcFactor)]
     return nhc, values
 
 
@@ -29,5 +29,6 @@ def test_zero_sigma_disables_nhc(axis):
 def test_batch_uses_rear_axle_lever():
     factors, values = backbone(nhc_lever='-2,0,0', nhc_sigma_lat=0.5)
     assert len(factors) == 5
+    assert all(MOUNT in factor.keys() for factor in factors)
     # A 2 m offset at 0.5 rad/s gives 1 m/s of lateral velocity.
     assert factors[2].error(values) == pytest.approx(0.5 * (1. / 0.5) ** 2)

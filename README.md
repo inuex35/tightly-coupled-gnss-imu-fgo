@@ -68,7 +68,7 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
-Use a GTSAM develop build with correlated reference differences and factor-level navigation frame transforms. Until a matching wheel is published, install the Python bindings from that source build instead of the GTSAM wheel below.
+Use GTSAM Python bindings with correlated reference differences, factor-level navigation frame transforms and the `NhcFactor` constructor that accepts a pitch/yaw key. Until a matching wheel is published, install those bindings from source in the virtual environment in place of the `gtsam-develop` command below.
 
 On Ubuntu (Python 3.12):
 
@@ -83,7 +83,7 @@ uv pip install -e .
 Run sequential or batch processing:
 
 ```bash
-LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv
+LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv reference.csv
 LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.nav imu.csv
 ```
 
@@ -110,6 +110,7 @@ Flat module layout under `src/gnss_fgo/`:
 Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields with uppercase environment variables.
 
 - `NHC_LEVER` is the offset from the IMU to the rear axle in body coordinates (forward, left, up) in meters. It defaults to `0,0,0`. Use `LEVER_ARM` for the GNSS antenna offset.
+- Both solvers pass a fixed rear-axle offset and a pitch/yaw key to `NhcFactor`. Sequential processing links consecutive mount estimates with a random walk. Batch processing estimates one mount for the entire trajectory.
 - Set either `NHC_SIGMA_LAT` or `NHC_SIGMA_VERT` to zero to disable the entire non-holonomic constraint in both solvers.
 
 ## License
