@@ -331,4 +331,25 @@ def nhc_factory(cfg):
     if lever.shape != (3,) or not np.isfinite(lever).all():
         raise ValueError("NHC_LEVER requires three finite FLU coordinates in meters")
     noise = gtsam.noiseModel.Diagonal.Sigmas(sigmas)
-    return lambda pose, vel, mount, omega: gtsam.NhcFactor(pose, vel, omega, lever, mount, noise)
+
+    def factor(pose, vel, mount, omega):
+        def error(this, values, H):
+            x, v, m = this.keys()
+            state, velocity = values.atPose3(x), values.atVector(v)
+            pitch, yaw = values.atPoint2(m)
+            if H is None:
+                frame = gtsam.Pose3(gtsam.Rot3.Ypr(yaw, pitch, 0.), lever)
+                return gtsam.VelocityAtFrame(state, velocity, omega, frame)[1:]
+
+            # Ypr takes yaw first, but the graph stores [pitch, yaw].
+            angles = np.empty((3, 2), order='F')
+            rot = gtsam.Rot3.Ypr(yaw, pitch, 0., angles[:, 1:], angles[:, :1])
+            dx, dv, df = (np.empty((3, n), order='F') for n in (6, 3, 6))
+            speed = gtsam.VelocityAtFrame(
+                state, velocity, omega, gtsam.Pose3(rot, lever), dx, dv, df)
+            H[0], H[1], H[2] = dx[1:], dv[1:], df[1:, :3] @ angles
+            return speed[1:]
+
+        return gtsam.CustomFactor(noise, [pose, vel, mount], error)
+
+    return factor

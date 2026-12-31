@@ -68,7 +68,7 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
-Use GTSAM Python bindings with correlated reference differences, factor-level navigation frame transforms and the `NhcFactor` constructor that accepts a pitch/yaw key. Until a matching wheel is published, install those bindings from source in the virtual environment in place of the `gtsam-develop` command below.
+Use a recent `gtsam-develop` wheel with correlated reference differences, factor-level navigation frame transforms and `VelocityAtFrame` (tested with `4.3.2.dev202612301628`).
 
 On Ubuntu (Python 3.12):
 
@@ -110,7 +110,7 @@ Flat module layout under `src/gnss_fgo/`:
 Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields with uppercase environment variables.
 
 - `NHC_LEVER` is the offset from the IMU to the rear axle in body coordinates (forward, left, up) in meters. It defaults to `0,0,0`. Use `LEVER_ARM` for the GNSS antenna offset.
-- Both solvers pass a fixed rear-axle offset and a pitch/yaw key to `NhcFactor`. Sequential processing links consecutive mount estimates with a random walk. Batch processing estimates one mount for the entire trajectory.
+- Both solvers estimate only pitch and yaw. A `CustomFactor` builds the vehicle frame with zero roll and a fixed rear-axle offset, then uses the lateral and vertical components of GTSAM's `VelocityAtFrame` and its analytic Jacobians. Sequential processing links consecutive mount estimates with a random walk. Batch processing estimates one mount for the entire trajectory.
 - Set either `NHC_SIGMA_LAT` or `NHC_SIGMA_VERT` to zero to disable the entire non-holonomic constraint in both solvers.
 
 ## License
