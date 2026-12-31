@@ -13,7 +13,7 @@ from .batch_preparation import (
 )
 from .factors import (
     AMB_GAUGE_SIGMA, IFB_PRIOR_SIGMA, LeverArm, add_code, add_correction, add_phase, correction_key,
-    doppler_factor, nhc_factory, dd_band, relative_residuals,
+    add_mount_prior, doppler_factor, nhc_factory, dd_band, relative_residuals,
 )
 from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
@@ -121,7 +121,7 @@ def gnss_positions(values, n_ep):
 
 # ── Tightly-coupled batch graph ───────────────────────────────────────
 
-TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 2, "l": 1, "g": 1, "c": 1}
+TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 6, "l": 1, "g": 1, "c": 1}
 MOUNT = gtsam.symbol("m", 0)
 
 
@@ -178,9 +178,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
             omega[k] = gyro_mean - bg0
         graph.add(gtsam.CombinedImuFactor(X(k - 1), V(k - 1), X(k), V(k), B(k - 1), B(k), pim))
 
-    init.insert(MOUNT, np.zeros(2))
-    graph.add(gtsam.PriorFactorPoint2(
-        MOUNT, np.zeros(2), gtsam.noiseModel.Isotropic.Sigma(2, 0.1)))
+    add_mount_prior(graph, init, MOUNT, cfg.tc, 0.1)
     nhc = nhc_factory(cfg.tc)
     if nhc is not None:
         for k in range(n_ep):

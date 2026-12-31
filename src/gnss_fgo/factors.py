@@ -322,34 +322,33 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
 
 # ── Non-Holonomic Constraint (NHC) ────────────────────────────────────
 
-def nhc_factory(cfg):
-    """Build rear-axle constraints in the FLU body frame, or disable both axes."""
-    sigmas = np.array([cfg.nhc_sigma_lat, cfg.nhc_sigma_vert], dtype=float)
-    if np.any(sigmas <= 0):
-        return None
+def add_mount_prior(graph, values, key, cfg, angle_sigma):
+    """Anchor the vehicle frame at the rear axle, allowing pitch and yaw calibration."""
     lever = np.array(cfg.nhc_lever.split(','), dtype=float)
     if lever.shape != (3,) or not np.isfinite(lever).all():
         raise ValueError("NHC_LEVER requires three finite FLU coordinates in meters")
+    frame = gtsam.Pose3(gtsam.Rot3(), lever)
+    values.insert(key, frame)
+    # Pose3 tangent order is rotation then translation. NHC alone cannot resolve roll.
+    sigmas = np.array([1e-4, angle_sigma, angle_sigma, 1e-4, 1e-4, 1e-4])
+    graph.addPriorPose3(key, frame, gtsam.noiseModel.Diagonal.Sigmas(sigmas))
+
+
+def mount_std_deg(frame, covariance):
+    """Map local rotation covariance to pitch/yaw standard deviations."""
+    H = np.empty((3, 3), order='F')
+    frame.rotation().rpy(H)
+    cov = H[1:] @ covariance[:3, :3] @ H[1:].T
+    return np.rad2deg(np.sqrt(np.maximum(np.diag(cov), 0.)))
+
+
+def nhc_factory(cfg):
+    """Build native rear-axle constraints, or disable both axes."""
+    sigmas = np.array([cfg.nhc_sigma_lat, cfg.nhc_sigma_vert], dtype=float)
+    if np.any(sigmas <= 0):
+        return None
+    # Older bindings silently interpret the same key as a Point3.
+    if not hasattr(gtsam.NhcFactor, 'body_P_vehicle'):
+        raise RuntimeError("NHC requires GTSAM with Pose3 vehicle-frame keys")
     noise = gtsam.noiseModel.Diagonal.Sigmas(sigmas)
-
-    def factor(pose, vel, mount, omega):
-        def error(this, values, H):
-            x, v, m = this.keys()
-            state, velocity = values.atPose3(x), values.atVector(v)
-            pitch, yaw = values.atPoint2(m)
-            if H is None:
-                frame = gtsam.Pose3(gtsam.Rot3.Ypr(yaw, pitch, 0.), lever)
-                return gtsam.VelocityAtFrame(state, velocity, omega, frame)[1:]
-
-            # Ypr takes yaw first, but the graph stores [pitch, yaw].
-            angles = np.empty((3, 2), order='F')
-            rot = gtsam.Rot3.Ypr(yaw, pitch, 0., angles[:, 1:], angles[:, :1])
-            dx, dv, df = (np.empty((3, n), order='F') for n in (6, 3, 6))
-            speed = gtsam.VelocityAtFrame(
-                state, velocity, omega, gtsam.Pose3(rot, lever), dx, dv, df)
-            H[0], H[1], H[2] = dx[1:], dv[1:], df[1:, :3] @ angles
-            return speed[1:]
-
-        return gtsam.CustomFactor(noise, [pose, vel, mount], error)
-
-    return factor
+    return lambda pose, vel, mount, omega: gtsam.NhcFactor(pose, vel, omega, mount, noise)

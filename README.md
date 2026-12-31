@@ -68,7 +68,7 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
-Use a recent `gtsam-develop` wheel with correlated reference differences, factor-level navigation frame transforms and `VelocityAtFrame` (tested with `4.3.2.dev202612301628`).
+Use GTSAM Python bindings with the `NhcFactor` overload that takes a `Pose3` vehicle-frame key. The older `4.3.2.dev202612301628` wheel interprets this key as a translation. Until a compatible wheel is available, use bindings built from GTSAM develop (tested at `af1376fae`) in place of the wheel below.
 
 On Ubuntu (Python 3.12):
 
@@ -77,6 +77,7 @@ sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install --pre --upgrade gtsam-develop
+python -c 'import gtsam; assert hasattr(gtsam.NhcFactor, "body_P_vehicle"), "Update GTSAM for Pose3 NHC support"'
 uv pip install -e .
 ```
 
@@ -110,7 +111,8 @@ Flat module layout under `src/gnss_fgo/`:
 Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields with uppercase environment variables.
 
 - `NHC_LEVER` is the offset from the IMU to the rear axle in body coordinates (forward, left, up) in meters. It defaults to `0,0,0`. Use `LEVER_ARM` for the GNSS antenna offset.
-- Both solvers estimate only pitch and yaw. A `CustomFactor` builds the vehicle frame with zero roll and a fixed rear-axle offset, then uses the lateral and vertical components of GTSAM's `VelocityAtFrame` and its analytic Jacobians. Sequential processing links consecutive mount estimates with a random walk. Batch processing estimates one mount for the entire trajectory.
+- Both solvers use GTSAM's native `NhcFactor` with a `Pose3` vehicle frame. The prior centers the frame at zero rotation and `NHC_LEVER`. Roll and translation have tight but finite standard deviations (0.0001 rad and 0.0001 m per axis). Pitch and yaw have wider priors (0.03 rad sequential, 0.1 rad batch).
+- Sequential processing links successive frames with a `BetweenFactorPose3` random walk. `NHC_CALIB_RW` sets the pitch and yaw standard deviation in rad per step. Roll and translation use 0.000001 rad and 0.000001 m per step. Batch processing shares one frame across the trajectory.
 - Set either `NHC_SIGMA_LAT` or `NHC_SIGMA_VERT` to zero to disable the entire non-holonomic constraint in both solvers.
 
 ## License

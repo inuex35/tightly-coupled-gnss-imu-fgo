@@ -47,8 +47,8 @@ def _diag_std(cov):
 
 def _record_marginal_stds(tc, pose, key_idx, info):
     """Record marginal STDs for diagnostics / SAVE_NPZ; log & record on failure."""
-    pitch, yaw = tc._last_estimate.atPoint2(tc.Mount(key_idx))
-    info['mount_rpy_deg'] = np.rad2deg([0.0, pitch, yaw])
+    mount = tc._last_estimate.atPose3(tc.Mount(key_idx))
+    info['mount_rpy_deg'] = np.rad2deg(mount.rotation().rpy())
     marginal = tc.isam2.marginalCovariance
     try:
         pcov_mat = marginal(tc.Pose(key_idx))
@@ -59,7 +59,7 @@ def _record_marginal_stds(tc, pose, key_idx, info):
         bstd = _diag_std(marginal(tc.Bias(key_idx)))
         info['bias_acc_std'] = bstd[:3]
         info['bias_gyro_std'] = bstd[3:]
-        info['mount_std_deg'] = np.rad2deg(_diag_std(marginal(tc.Mount(key_idx))))
+        info['mount_std_deg'] = _tc_factors.mount_std_deg(mount, marginal(tc.Mount(key_idx)))
     except RuntimeError as ex:
         info['cov_error'] = str(ex)
         _log.warning("marginalCovariance failed at epoch %d: %s", key_idx, ex)
@@ -133,11 +133,10 @@ def _setup_epoch0(tc, obs, graph, values):
     params.relinearizeSkip = 1
     tc.isam2 = gtsam.IncrementalFixedLagSmoother(tc.cfg.fls_lag, params)
     tc.tc_time = 0.0
-    vel0, mount0 = np.zeros(3), np.zeros(2)
+    vel0 = np.zeros(3)
     values.insert(tc.Pose(0), pose0)
     values.insert(tc.Vel(0), vel0)
     values.insert(tc.Bias(0), tc.tc_bias)
-    values.insert(tc.Mount(0), mount0)
     rot_sigma = np.deg2rad(2.0)
     graph.addPriorPose3(tc.Pose(0), pose0, _pose0_world_prior_noise(pose0, rot_sigma))
     graph.addPriorVector(tc.Vel(0), vel0, gtsam.noiseModel.Isotropic.Sigma(3, 1.0))
@@ -145,8 +144,7 @@ def _setup_epoch0(tc, obs, graph, values):
     ba0_sigma = float(np.hypot(0.02, 9.81 * np.sin(rot_sigma)))
     graph.addPriorConstantBias(
         tc.Bias(0), tc.tc_bias, gtsam.noiseModel.Diagonal.Sigmas(np.repeat([ba0_sigma, 0.01], 3)))
-    graph.add(gtsam.PriorFactorPoint2(
-        tc.Mount(0), mount0, gtsam.noiseModel.Isotropic.Sigma(2, 0.03)))
+    _tc_factors.add_mount_prior(graph, values, tc.Mount(0), tc.cfg, 0.03)
     return pose0
 
 
@@ -191,11 +189,12 @@ def _predict_epoch(tc, obs, dd, graph, values, info):
     graph.add(gtsam.CombinedImuFactor(
         tc.Pose(prev), tc.Vel(prev), tc.Pose(key_idx), tc.Vel(key_idx),
         tc.Bias(prev), tc.Bias(key_idx), pim))
-    values.insert(tc.Mount(key_idx), estimate.atPoint2(tc.Mount(prev)))
+    values.insert(tc.Mount(key_idx), estimate.atPose3(tc.Mount(prev)))
     rw = float(tc.cfg.nhc_calib_rw)
-    graph.add(gtsam.BetweenFactorPoint2(
-        tc.Mount(prev), tc.Mount(key_idx), np.zeros(2),
-        gtsam.noiseModel.Isotropic.Sigma(2, rw)))
+    sigmas = np.array([1e-6, rw, rw, 1e-6, 1e-6, 1e-6])
+    graph.add(gtsam.BetweenFactorPose3(
+        tc.Mount(prev), tc.Mount(key_idx), gtsam.Pose3(),
+        gtsam.noiseModel.Diagonal.Sigmas(sigmas)))
     return pred_pose, gyro_mean, estimate
 
 
