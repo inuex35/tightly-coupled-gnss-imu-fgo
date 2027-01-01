@@ -36,10 +36,10 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
         D=np.full((n, 1), 1200.0), S=np.full((n, 1), 45.0),
         sig={uGNSS.GLO: {uTYP.L: sig, uTYP.D: [rSigRnx("RD1C")], uTYP.S: [rSigRnx("RS1C")]}},
     )
-    obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7), L=np.full((n, 1), 1e8), S=np.full((n, 1), 45.0))
+    obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7 - 1), L=np.full((n, 1), 1e8 - 1), S=np.full((n, 1), 45.0))
     rs, vs = np.tile([2e7, 0.0, 0.0], (n, 1)), np.tile([0.0, 3e3, 0.0], (n, 1))
     dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, sat=sats, iu=range(n), ir=range(n),
-                               code_valid=np.ones((n, 1), dtype=bool), phase_valid=np.ones((n, 1), dtype=bool))
+                               edt=np.zeros((n, 1), dtype=bool), edtb=np.zeros((n, 1), dtype=bool))
     tc.lever_arm = np.zeros(3)
 
     graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
@@ -57,7 +57,7 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert values.exists(gtsam.symbol('c', 0))
 
     # Missing phase on the highest satellite must not suppress the other pair.
-    dd.phase_valid[0, 0] = False
+    obsb.L[0, 0] = obs.L[0, 0]
     n_dd, active, _ = factors.build_dd_factors(
         tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd,
         gtsam.symbol('x', 1), existing_estimate=values)
@@ -65,10 +65,19 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert set(active) == {(int(s), 0) for s in sats[1:]}
 
     # A single phase cannot constrain a difference, but all code rows still count.
-    dd.phase_valid[1, 0] = False
+    obsb.L[1, 0] = 0.0
     n_dd, active, _ = factors.build_dd_factors(
         tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd, gtsam.symbol('x', 2))
     assert n_dd == 2 and not active
+
+    # QC rejection and the old zero-SD sentinel must suppress code and phase.
+    dd.edt[0, 0] = True
+    obsb.P[1, 0] = obs.P[1, 0]
+    n_dd, active, _ = factors.build_dd_factors(
+        tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd, gtsam.symbol('x', 3))
+    assert n_dd == 0 and not active
+    dd.edt[0, 0] = False
+    obsb.P[1, 0] -= 1.0
 
     tc.Pose, tc.Vel = gtsam.symbol_shorthand.X, gtsam.symbol_shorthand.V
     graph = gtsam.NonlinearFactorGraph()

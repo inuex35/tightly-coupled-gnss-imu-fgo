@@ -1,32 +1,33 @@
-"""Observation selection retains receiver ordering and zero-SD validity."""
-
+"""The sequential entry point forwards the common frontend result directly."""
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from gnss_fgo.observation_preparation import prepare_observations
+from gnss_fgo import runner
 
 
-def test_common_preparation_builds_masks_without_differencing():
-    obs = SimpleNamespace(P=np.array([[10., 20.], [30., 40.]]),
-                          L=np.array([[100., 200.], [300., 400.]]))
-    base = SimpleNamespace(P=np.array([[30., 35.], [9., 0.]]),
-                           L=np.array([[299., 399.], [100., 190.]]))
-    common = SimpleNamespace(
-        sat=np.array([1, 2]), iu=np.array([1, 0]), ir=np.array([0, 1]),
-        el=np.array([0.5, 0.8]), rs=np.zeros((2, 3)), rsb=np.ones((2, 3)),
-        vs=np.zeros((2, 3)), edt=np.array([[False, True], [False, False]]),
-        edtb=np.zeros((2, 2), dtype=bool))
+@pytest.mark.parametrize("has_base", [True, False])
+def test_process_uses_common_observations(monkeypatch, has_base):
+    obs = SimpleNamespace(t=42)
+    obsb = object() if has_base else None
+    raw = object() if has_base else None
 
-    class Engine:
-        nav = SimpleNamespace(nf=2)
+    def prepare(rover, base, pos_pred):
+        assert rover is obs and base is obsb
+        np.testing.assert_array_equal(pos_pred, [1, 2, 3])
+        return raw
 
-        def prepare_common_observations(self, rover, receiver, pos_pred):
-            assert rover is obs and receiver is base
-            return common
+    tc = SimpleNamespace(
+        engine=SimpleNamespace(prepare_common_observations=prepare),
+        nav=SimpleNamespace(x=np.array([1., 2., 3., 4.]), t=None),
+        _update_epoch_dt=lambda _: None, isam2=None, epoch=0, smoother_node_idx=0)
 
-    epoch = prepare_observations(Engine(), obs, base, np.zeros(3))
-    np.testing.assert_array_equal(epoch.code_valid, [[False, False], [True, False]])
-    np.testing.assert_array_equal(epoch.phase_valid, [[True, False], [False, True]])
-    assert epoch.rs is common.rs and epoch.rsb is common.rsb
-    assert prepare_observations(Engine(), obs, None, np.zeros(3)) is None
+    def run(tc_arg, rover, base, dd, info):
+        assert tc_arg is tc and rover is obs and base is obsb and dd is raw
+        assert tc.nav.t == obs.t
+        return "result"
+
+    monkeypatch.setattr(runner, "run_tc_epoch", run)
+    assert runner.ImuGnssTc.process(tc, obs, obsb) == "result"
+    assert tc.epoch == 1

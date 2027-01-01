@@ -59,10 +59,10 @@ def load_imu_csv(path: str, as_arrays: bool = False):
 
 # ── Ambiguity / DD-signal helpers ─────────────────────────────────────
 
-def get_wavelengths(obs_sd, sat: int, glo_ch: dict | None = None) -> List[float]:
+def get_wavelengths(obs, sat: int, glo_ch: dict | None = None) -> List[float]:
     """Carrier-phase wavelengths [m] for one satellite, indexed by frequency."""
     sys_i, _ = sat2prn(sat)
-    sigs = obs_sd.sig.get(sys_i, {}).get(uTYP.L, ())
+    sigs = obs.sig.get(sys_i, {}).get(uTYP.L, ())
     if sys_i == uGNSS.GLO:
         ch_map = glo_ch or {}
         return [s.wavelength(ch_map.get(sat, 0)) for s in sigs]
