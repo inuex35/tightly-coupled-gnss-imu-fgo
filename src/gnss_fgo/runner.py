@@ -11,7 +11,6 @@ from . import ar as _tc_ar
 from . import factors as _tc_factors
 from . import slip as _tc_slip
 from .config import TcConfig
-from .observation_preparation import PreparedObservations, prepare_observations
 from .slip import SatStateMap
 from .utils import (
     as_imu_arrays,
@@ -151,7 +150,7 @@ def _setup_epoch0(tc, obs, graph, values):
 def _predict_epoch(tc, obs, dd, graph, values, info):
     """Seed the current state and motion factors, or skip an unusable epoch."""
     if tc.isam2 is None:
-        if len(dd.sat) < 4:
+        if dd is None or len(dd.sat) < 4:
             return None
         tc.smoother_node_idx = info['tc_epoch'] = 0
         return _setup_epoch0(tc, obs, graph, values), None, None
@@ -207,8 +206,9 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
     pred_pose, gyro_mean, estimate = prediction
     key_idx = tc.smoother_node_idx
 
-    info['nsat'] = len(dd.sat)
-    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.sat, dd.iu)
+    sat, iu, el = (dd.sat, dd.iu, dd.el) if dd is not None else ((), (), ())
+    info['nsat'] = len(sat)
+    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, sat, iu)
     pred_ecef = tc._antenna_ecef(pred_pose)
 
     info['n_dd'], active, cp_factors = _tc_factors.build_dd_factors(
@@ -229,7 +229,7 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
     tc.nav.x[0:3] = float_antenna_ecef
     for sf in flagged:
         active.pop(sf, None)
-    n_fixed, fixed_pos = _tc_ar.run_ar(tc, dd.sat, dd.el, active, tc.Pose(key_idx))
+    n_fixed, fixed_pos = _tc_ar.run_ar(tc, sat, el, active, tc.Pose(key_idx))
 
     solution = _decide_fix_or_flt(tc, float_antenna_ecef, n_fixed, fixed_pos, info)
     info['bias_acc'] = tc.tc_bias.accelerometer()
@@ -297,21 +297,11 @@ class ImuGnssTc:
         body = self.R_enu2ecef @ pose.translation() + self.base_ecef
         return body + self.ecef_T_nav.compose(pose).rotation().matrix() @ self.lever_arm
 
-    def process(self, obs, obsb=None, rs=None, vs=None, rsb=None,
-                sat=None, el=None, iu=None, obs_sd=None, ir_map=None):
+    def process(self, obs, obsb=None):
         self._update_epoch_dt(obs)
-        if rs is not None:
-            # Preserve the public precomputed-input path with aligned base rows.
-            ir = [(ir_map or {}).get(s) for s in sat]
-            dd = PreparedObservations(sat, iu, ir, el, rs, rsb, vs,
-                                      obs_sd.P != 0 if obs_sd is not None else None,
-                                      obs_sd.L != 0 if obs_sd is not None else None)
-        else:
-            if self.isam2 is None:
-                self.nav.t = obs.t
-            dd = prepare_observations(self.engine, obs, obsb, self.nav.x[:3].copy())
-            if dd is None or len(dd.iu) < 4:
-                dd = PreparedObservations()
+        if self.isam2 is None:
+            self.nav.t = obs.t
+        dd = self.engine.prepare_common_observations(obs, obsb, pos_pred=self.nav.x[:3].copy())
 
         res = run_tc_epoch(self, obs, obsb, dd, {'tc_epoch': self.smoother_node_idx})
         self.epoch += 1

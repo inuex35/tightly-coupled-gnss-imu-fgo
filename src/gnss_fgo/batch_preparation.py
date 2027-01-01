@@ -12,7 +12,6 @@ from cssrlib.rtk import rtkpos
 
 from .config import TcConfig
 from .factors import sd_observations, _is_bds_geo, sd_snr_weight, doppler_signal
-from .observation_preparation import prepare_observations
 from .slip import SatStateMap, slipped_frequencies
 from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 
@@ -69,9 +68,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     epochs = rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)
     for k, (obs, obsb, _) in enumerate(islice(epochs, max_epochs or None)):
         tow.append(gn.time2gpst(obs.t)[1])
-        dd = None
-        if obsb is not None:
-            dd = prepare_observations(rtk, obs, obsb, dec.pos)
+        dd = rtk.prepare_common_observations(obs, obsb, pos_pred=dec.pos)
         if dd is not None:
             rs, vs = dd.rs, dd.vs
         elif len(obs.sat):
