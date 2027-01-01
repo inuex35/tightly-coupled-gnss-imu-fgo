@@ -68,7 +68,7 @@ def sd_obs_sigma(tc, is_pseudorange, snr_r, snr_b, dt_s):
 
 
 def _is_bds_geo(prn_sat: int) -> bool:
-    """True for BeiDou GEO slots (C1-C5, C59-C63) — excluded from projection."""
+    """True for BeiDou GEO slots (C1-C5, C59-C63) — excluded from differencing."""
     prn = sat2prn(prn_sat)[1]
     return prn <= 5 or 59 <= prn <= 63
 
@@ -134,7 +134,7 @@ class _DdGraphCtx:
         return key
 
 
-def _projected_factories(glo, arm):
+def _dd_factories(glo, arm):
     """Select code and phase factors for point or lever-arm measurements."""
     if glo:
         if arm is None:
@@ -145,14 +145,21 @@ def _projected_factories(glo, arm):
     return gtsam.DoubleDifferencePseudorangeFactorArm, gtsam.DoubleDifferenceCarrierPhaseFactorArm
 
 
-def projected_band(key, arm, glo, robust, codes, phases):
-    """Create a separate clock projection for each usable observation type."""
-    keys = (key,) if arm is None else (key, arm)
-    code, phase = _projected_factories(glo, arm)
+def dd_band(key, arm, glo, robust, codes, phases, *, ecef_T_nav=None):
+    """Create a separate reference-difference factor for each usable observation type."""
+    args = (key,) if arm is None else (key, arm)
+    if ecef_T_nav is not None:
+        args += (ecef_T_nav,)
+    code, phase = _dd_factories(glo, arm)
     if len(codes) >= 2:
-        yield False, code(*keys, gtsam.ClockElimination.Projection, robust), codes
+        yield False, code(*args, robust), codes
     if len(phases) >= 2:
-        yield True, phase(*keys, gtsam.ClockElimination.Projection, robust), phases
+        yield True, phase(*args, robust), phases
+
+
+def relative_residuals(differences):
+    """Recover satellite order from GTSAM's reference-minus-target errors."""
+    return np.r_[0., -np.asarray(differences).ravel()]
 
 
 def correction_key(slope, channel):
@@ -198,12 +205,12 @@ def _scalar_cauchy():
 
 
 def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estimate=None):
-    """Project out one clock per constellation, frequency and observation type."""
+    """Eliminate one clock per constellation, frequency and observation type."""
     if obsb is None or dd.obs_sd is None:
         return 0, {}, []
     obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
-    arm = LeverArm(tc.lever_arm, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm)
     robust = _scalar_cauchy()
     glo_ch = tc.nav.glo_ch or {}
     dt_s = float(tc._epoch_dt)
@@ -228,7 +235,8 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
     n_dd = 0
     for (system, f), (codes, phases) in sorted(groups.items()):
         glo = system == uGNSS.GLO
-        for is_phase, factor, rows in projected_band(key_pose, arm, glo, robust, codes, phases):
+        for is_phase, factor, rows in dd_band(
+                key_pose, arm, glo, robust, codes, phases, ecef_T_nav=tc.ecef_T_nav):
             metadata = []
             for s, points, code, snr, phase, lam in rows:
                 sigma = sd_obs_sigma(tc, not is_phase, *snr, dt_s)
@@ -272,9 +280,10 @@ def doppler_signal(obs, i, sat, glo_ch, nf):
     return None
 
 
-def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *, pose_key=None, arm=None):
-    """Project receiver drift after converting each satellite's Doppler shift to m/s."""
-    args = (gtsam.ClockElimination.Projection, robust)
+def doppler_factor(velocity_key, rows, receiver, sigma0, robust=None, *,
+                   pose_key=None, arm=None, ecef_T_nav=None):
+    """Eliminate receiver drift after converting each satellite's Doppler shift to m/s."""
+    args = (robust,) if ecef_T_nav is None else (ecef_T_nav, robust)
     if arm is None:
         factor = gtsam.SingleDifferenceDopplerFactor(velocity_key, *args)
     else:
@@ -293,7 +302,7 @@ def unbiased_gyro(tc, gyro_mean):
 
 
 def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
-    """Project out the common receiver drift for this epoch."""
+    """Eliminate the common receiver drift for this epoch."""
     if dd.obs_sd is None:
         return
     rows = []
@@ -304,21 +313,42 @@ def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
     if len(rows) < 2:
         return
 
-    arm = LeverArm(tc.lever_arm, omega, tc.ecef_T_nav)
+    arm = LeverArm(tc.lever_arm, omega)
     graph.add(doppler_factor(tc.Vel(key_idx), rows, pred_ecef, tc.cfg.dop_sigma0,
-                             _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm))
+                             _scalar_cauchy(), pose_key=tc.Pose(key_idx), arm=arm,
+                             ecef_T_nav=tc.ecef_T_nav))
     info['doppler_sd_n'] = len(rows)
 
 
 # ── Non-Holonomic Constraint (NHC) ────────────────────────────────────
 
-def nhc_factory(cfg):
-    """Build rear-axle constraints in the FLU body frame, or disable both axes."""
-    sigmas = np.array([cfg.nhc_sigma_lat, cfg.nhc_sigma_vert], dtype=float)
-    if np.any(sigmas <= 0):
-        return None
+def add_mount_prior(graph, values, key, cfg, angle_sigma):
+    """Anchor the vehicle frame at the rear axle, allowing pitch and yaw calibration."""
     lever = np.array(cfg.nhc_lever.split(','), dtype=float)
     if lever.shape != (3,) or not np.isfinite(lever).all():
         raise ValueError("NHC_LEVER requires three finite FLU coordinates in meters")
+    frame = gtsam.Pose3(gtsam.Rot3(), lever)
+    values.insert(key, frame)
+    # Pose3 tangent order is rotation then translation. NHC alone cannot resolve roll.
+    sigmas = np.array([1e-4, angle_sigma, angle_sigma, 1e-4, 1e-4, 1e-4])
+    graph.addPriorPose3(key, frame, gtsam.noiseModel.Diagonal.Sigmas(sigmas))
+
+
+def mount_std_deg(frame, covariance):
+    """Map local rotation covariance to pitch/yaw standard deviations."""
+    H = np.empty((3, 3), order='F')
+    frame.rotation().rpy(H)
+    cov = H[1:] @ covariance[:3, :3] @ H[1:].T
+    return np.rad2deg(np.sqrt(np.maximum(np.diag(cov), 0.)))
+
+
+def nhc_factory(cfg):
+    """Build native rear-axle constraints, or disable both axes."""
+    sigmas = np.array([cfg.nhc_sigma_lat, cfg.nhc_sigma_vert], dtype=float)
+    if np.any(sigmas <= 0):
+        return None
+    # Older bindings silently interpret the same key as a Point3.
+    if not hasattr(gtsam.NhcFactor, 'body_P_vehicle'):
+        raise RuntimeError("NHC requires GTSAM with Pose3 vehicle-frame keys")
     noise = gtsam.noiseModel.Diagonal.Sigmas(sigmas)
-    return lambda pose, vel, mount, omega: gtsam.NhcFactorCalib(pose, vel, mount, omega, lever, noise)
+    return lambda pose, vel, mount, omega: gtsam.NhcFactor(pose, vel, omega, mount, noise)

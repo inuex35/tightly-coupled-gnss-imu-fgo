@@ -7,6 +7,7 @@ from itertools import combinations
 import numpy as np
 from cssrlib.gnss import sat2prn, time2gpst, uTYP
 
+from .factors import relative_residuals
 from .utils import get_wavelengths, matching_signal_column
 
 _DOP_SLIP_THRES_CYC = 1.0  # Doppler-phase cycle-slip threshold [cycles]
@@ -111,7 +112,7 @@ def integer_jump(res_m, lam, sigma_m, z=_POSTFIT_Z):
 
 
 def detect_postfit_slips(tc, est, cp_factors):
-    """Compare each projected phase residual to the group median in meters.
+    """Compare each phase residual to the group median in meters.
 
     At least three satellites are needed to attribute a jump. Require the same
     integer jump on consecutive epochs before resetting the arc.
@@ -125,7 +126,7 @@ def detect_postfit_slips(tc, est, cp_factors):
         except RuntimeError:
             continue
         sigmas = np.array([sigma for _, sigma in rows])
-        residuals = np.asarray(err).reshape(-1) * sigmas
+        residuals = relative_residuals(err)
         center = np.median(residuals)
         typical = np.median(sigmas)
         for (sat, sigma), residual in zip(rows, residuals):

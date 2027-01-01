@@ -13,6 +13,7 @@ from cssrlib.gnss import uGNSS
 
 from .ar import ambiguity_graph, cycle_indices, enough_satellites, partial_params
 from .batch_preparation import ARC, EPOCH, SAT, SYSTEM, observation_groups
+from .factors import mount_std_deg
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
 
@@ -187,23 +188,24 @@ def arc_covariances(graph, values, groups, n_ep, dims):
 def state_stds(graph, values, groups, n_ep, dims, mount_key):
     """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
     H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
-    m_cols = [col[mount_key] + i for i in range(2)]
     epoch_cols = {
         k: ([col[X(k)] + i for i in range(6)]
             + [col[V(k)] + i for i in range(3)]
-            + [col[B(k)] + i for i in range(6)]
-            + m_cols)
+            + [col[B(k)] + i for i in range(6)])
         for k in range(n_ep)
     }
+    # Request the shared mount's rotation covariance only once.
+    epoch_cols[0].extend(col[mount_key] + i for i in range(3))
     covs = selected_inverse(H, ent, eli, n_ep, epoch_cols)
-    stds = np.array([np.sqrt(np.maximum(np.diag(covs[k]), 0.0)) for k in range(n_ep)])
+    stds = np.sqrt(np.maximum([np.diag(covs[k])[:15] for k in range(n_ep)], 0.0))
+    angles = mount_std_deg(values.atPose3(mount_key), covs[0][-3:, -3:])
     return {
         "pose_rot_std_deg": np.rad2deg(stds[:, 0:3]),
         "pose_pos_std": stds[:, 3:6],
         "vel_std": stds[:, 6:9],
         "bias_acc_std": stds[:, 9:12],
         "bias_gyro_std": stds[:, 12:15],
-        "mount_std_deg": np.rad2deg(stds[:, 15:17]),
+        "mount_std_deg": np.tile(angles, (n_ep, 1)),
     }
 
 
@@ -312,7 +314,7 @@ def validate_fix(rows, accepted, cp_res, n_ep,
     sat_sets = [set() for _ in range(n_ep)]
     phase = rows[rows[:, ARC] >= 0]
     if len(cp_res) != len(phase):
-        raise ValueError("Projected residual count differs from carrier observation count")
+        raise ValueError("Phase residual count differs from carrier observation count")
     offset = 0
     for band in observation_groups(phase):
         residuals = cp_res[offset:offset + len(band)]

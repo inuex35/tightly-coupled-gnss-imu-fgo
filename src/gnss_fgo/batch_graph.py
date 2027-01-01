@@ -13,7 +13,7 @@ from .batch_preparation import (
 )
 from .factors import (
     AMB_GAUGE_SIGMA, IFB_PRIOR_SIGMA, LeverArm, add_code, add_correction, add_phase, correction_key,
-    doppler_factor, nhc_factory, projected_band,
+    add_mount_prior, doppler_factor, nhc_factory, dd_band, relative_residuals,
 )
 from .utils import HUBER_K, enu_frame, imu_cut, integrate_imu_segment
 
@@ -57,13 +57,13 @@ def add_ambiguities(graph, init, rows, sig_amb=AMB_GAUGE_SIGMA):
             prior(key, (r[PHASE] - r[CODE]) / r[LAM], sig_amb)
 
 
-def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, cp_blocks=None):
+def _append_dd_factors(graph, rows, base, cfg, robust, *, arm=None, ecef_T_nav=None, cp_blocks=None):
     """Eliminate a shared clock independently for code and phase in each band."""
     for group in observation_groups(rows):
         k, system, freq = map(int, group[0, :3])
         glo = system == uGNSS.GLO
         phases = group[group[:, ARC] >= 0]
-        for phase, factor, obs in projected_band(X(k), arm, glo, robust, group, phases):
+        for phase, factor, obs in dd_band(X(k), arm, glo, robust, group, phases, ecef_T_nav=ecef_T_nav):
             sigmas = obs[:, WEIGHT] * (cfg.sig_cp if phase else cfg.sig_pr)
             for r, sigma in zip(obs, sigmas):
                 points = (base, r[SAT_BASE], r[SAT_ROVER])
@@ -76,7 +76,7 @@ def _append_projected_factors(graph, rows, base, cfg, robust, arm=None, cp_block
                 else:
                     add_code(factor, *points, r[CODE], sigma, bias)
             if phase and cp_blocks is not None:
-                cp_blocks.append((graph.size(), sigmas))
+                cp_blocks.append(graph.size())
             graph.add(factor)
 
 
@@ -99,7 +99,7 @@ def build_gnss_graph(rows, dop, tow, rb, pos0, cfg):
         V(0), np.zeros(3), gtsam.noiseModel.Isotropic.Sigma(3, 50.0)))
     add_ambiguities(graph, init, rows)
     robust = gtsam.noiseModel.mEstimator.Huber.Create(HUBER_K, _SCALAR)
-    _append_projected_factors(graph, rows, base, cfg, robust)
+    _append_dd_factors(graph, rows, base, cfg, robust)
     dop_robust = gtsam.noiseModel.mEstimator.Huber.Create(_HUBER_DOP)
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
         graph.add(doppler_factor(V(k), observations, pos0_pt, cfg.tc.dop_sigma0, dop_robust))
@@ -121,7 +121,7 @@ def gnss_positions(values, n_ep):
 
 # ── Tightly-coupled batch graph ───────────────────────────────────────
 
-TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 2, "l": 1, "g": 1, "c": 1}
+TC_DIMS = {"x": 6, "v": 3, "b": 6, "n": 1, "m": 6, "l": 1, "g": 1, "c": 1}
 MOUNT = gtsam.symbol("m", 0)
 
 
@@ -178,9 +178,7 @@ def build_tc_backbone(meas, imu, ant_ecef, cfg):
             omega[k] = gyro_mean - bg0
         graph.add(gtsam.CombinedImuFactor(X(k - 1), V(k - 1), X(k), V(k), B(k - 1), B(k), pim))
 
-    init.insert(MOUNT, np.zeros(2))
-    graph.add(gtsam.PriorFactorPoint2(
-        MOUNT, np.zeros(2), gtsam.noiseModel.Isotropic.Sigma(2, 0.1)))
+    add_mount_prior(graph, init, MOUNT, cfg.tc, 0.1)
     nhc = nhc_factory(cfg.tc)
     if nhc is not None:
         for k in range(n_ep):
@@ -204,12 +202,13 @@ def attach_tc_gnss(base_graph, meas, ant_ecef, ecef_T_nav, omega, cfg, robust):
     graph = gtsam.NonlinearFactorGraph(base_graph)
 
     cp_blocks = []
-    _append_projected_factors(graph, rows, base, cfg, robust, LeverArm(lever, ecef_T_nav), cp_blocks)
+    _append_dd_factors(graph, rows, base, cfg, robust, arm=LeverArm(lever),
+                       ecef_T_nav=ecef_T_nav, cp_blocks=cp_blocks)
 
     for k, observations in _iter_sd_doppler_epochs(dop, n_ep):
-        arm = LeverArm(lever, omega[k], ecef_T_nav)
+        arm = LeverArm(lever, omega[k])
         graph.add(doppler_factor(V(k), observations, ant_ecef[k], cfg.tc.dop_sigma0,
-                                 robust, pose_key=X(k), arm=arm))
+                                 robust, pose_key=X(k), arm=arm, ecef_T_nav=ecef_T_nav))
     return graph, cp_blocks
 
 
@@ -241,8 +240,8 @@ def antenna_ecef(values, ecef_T_nav, n_ep, lever):
 
 
 def phase_residuals(graph, values, cp_blocks):
-    """Undo projection whitening to recover carrier residuals in meters."""
-    parts = [graph.at(i).unwhitenedError(values) * sigma for i, sigma in cp_blocks]
+    """Return carrier residuals relative to the first satellite of each group in meters."""
+    parts = [relative_residuals(graph.at(i).unwhitenedError(values)) for i in cp_blocks]
     return np.concatenate(parts) if parts else np.empty(0)
 
 

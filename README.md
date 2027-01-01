@@ -16,17 +16,18 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## What's inside
 
-- **RTK**: Clock projection for rover-minus-base pseudorange and carrier phase
+- **RTK**: Satellite differences for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
-- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift projected out
+- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift removed by differencing
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
 - **GTSAM**: DD, NHC, and SD Doppler factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html))
 
 ## Results
 
-Both pipelines use clock projection for pseudorange, carrier phase and rover Doppler.
-We evaluated six [PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives with a
-local GTSAM build and a lever arm of (0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
+The tables and plots below show the v1.2.0 clock-projection baseline on six
+[PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives, using a lever arm of
+(0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
+Full-drive results for the current correlated reference-difference implementation have not yet been measured.
 
 Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
 below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
@@ -68,26 +69,29 @@ The batch results below predate the shared AR candidate checks described in
 
 ## Quick start
 
+Requires GTSAM's Pose3 NHC API (tested with `gtsam-develop 4.3.2.dev202612311641`).
+
 On Ubuntu (Python 3.12):
 
 ```bash
 sudo apt-get install -y build-essential libeigen3-dev
 uv venv --python 3.12
 source .venv/bin/activate
-uv pip install --pre 'gtsam-develop>=4.3.2.dev202612251556'
+uv pip install --pre --upgrade gtsam-develop
+python -c 'import gtsam; assert hasattr(gtsam.NhcFactor, "body_P_vehicle"), "Update GTSAM for Pose3 NHC support"'
 uv pip install -e .
 ```
 
 Run sequential or batch processing:
 
 ```bash
-LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv
+LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv reference.csv
 LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.nav imu.csv
 ```
 
 ## Architecture
 
-- **GNSS:** Shared clock-projected RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
+- **GNSS:** Correlated reference-difference RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
 - **Optimization:** Sequential fixed-lag smoothing (iSAM2) and batch smoothing (GNC-GM), using shared GNSS and NHC factor builders and IMU preintegration.
 - **Ambiguity resolution:** AmbiguityGraph, full and partial MLAMBDA with adaptive FFRT, and fix-and-hold. GLONASS ambiguities remain float.
 
@@ -108,6 +112,8 @@ Flat module layout under `src/gnss_fgo/`:
 Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields with uppercase environment variables.
 
 - `NHC_LEVER` is the offset from the IMU to the rear axle in body coordinates (forward, left, up) in meters. It defaults to `0,0,0`. Use `LEVER_ARM` for the GNSS antenna offset.
+- Both solvers use GTSAM's native `NhcFactor` with a `Pose3` vehicle frame. The prior centers the frame at zero rotation and `NHC_LEVER`. Roll and translation have tight but finite standard deviations (0.0001 rad and 0.0001 m per axis). Pitch and yaw have wider priors (0.03 rad sequential, 0.1 rad batch).
+- Sequential processing links successive frames with a `BetweenFactorPose3` random walk. `NHC_CALIB_RW` sets the pitch and yaw standard deviation in rad per step. Roll and translation use 0.000001 rad and 0.000001 m per step. Batch processing shares one frame across the trajectory.
 - Set either `NHC_SIGMA_LAT` or `NHC_SIGMA_VERT` to zero to disable the entire non-holonomic constraint in both solvers.
 
 ## License
