@@ -12,6 +12,7 @@ from cssrlib.rtk import rtkpos
 
 from .config import TcConfig
 from .factors import sd_observations, _is_bds_geo, sd_snr_weight, doppler_signal
+from .observation_preparation import prepare_observations
 from .slip import SatStateMap, slipped_frequencies
 from .utils import SYSTEMS, enu_frame, get_wavelengths, open_rinex
 
@@ -70,7 +71,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
         tow.append(gn.time2gpst(obs.t)[1])
         dd = None
         if obsb is not None:
-            dd = rtk.prepare_double_difference_measurements(obs, obsb, pos_pred=dec.pos)
+            dd = prepare_observations(rtk, obs, obsb, dec.pos)
         if dd is not None:
             rs, vs = dd.rs, dd.vs
         elif len(obs.sat):

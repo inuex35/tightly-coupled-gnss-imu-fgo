@@ -37,9 +37,9 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
         sig={uGNSS.GLO: {uTYP.L: sig, uTYP.D: [rSigRnx("RD1C")], uTYP.S: [rSigRnx("RS1C")]}},
     )
     obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7), L=np.full((n, 1), 1e8), S=np.full((n, 1), 45.0))
-    obs_sd = types.SimpleNamespace(P=np.ones((n, 1)), L=np.ones((n, 1)), sig={uGNSS.GLO: {uTYP.L: sig}})
     rs, vs = np.tile([2e7, 0.0, 0.0], (n, 1)), np.tile([0.0, 3e3, 0.0], (n, 1))
-    dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, sat=sats, iu=range(n), ir=range(n), obs_sd=obs_sd)
+    dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, sat=sats, iu=range(n), ir=range(n),
+                               code_valid=np.ones((n, 1), dtype=bool), phase_valid=np.ones((n, 1), dtype=bool))
     tc.lever_arm = np.zeros(3)
 
     graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
@@ -57,7 +57,7 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert values.exists(gtsam.symbol('c', 0))
 
     # Missing phase on the highest satellite must not suppress the other pair.
-    obs_sd.L[0, 0] = 0.
+    dd.phase_valid[0, 0] = False
     n_dd, active, _ = factors.build_dd_factors(
         tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd,
         gtsam.symbol('x', 1), existing_estimate=values)
@@ -65,7 +65,7 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     assert set(active) == {(int(s), 0) for s in sats[1:]}
 
     # A single phase cannot constrain a difference, but all code rows still count.
-    obs_sd.L[1, 0] = 0.
+    dd.phase_valid[1, 0] = False
     n_dd, active, _ = factors.build_dd_factors(
         tc, gtsam.NonlinearFactorGraph(), gtsam.Values(), obs, obsb, dd, gtsam.symbol('x', 2))
     assert n_dd == 2 and not active

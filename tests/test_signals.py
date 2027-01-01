@@ -55,10 +55,10 @@ def test_outage_advances_key_generation_even_before_phase_is_available():
     tc = SimpleNamespace(_sat_states=history, nav=SimpleNamespace(nf=2, glo_ch={}),
                          cfg=SimpleNamespace(thres_slip=0.1))
     obs = SimpleNamespace(sig={}, L=np.zeros((1, 2)))
-    detect_slips_and_reset_ambiguities(tc, obs, obs, [1], [0])
-    detect_slips_and_reset_ambiguities(tc, obs, obs, [], [])
+    detect_slips_and_reset_ambiguities(tc, obs, [1], [0])
+    detect_slips_and_reset_ambiguities(tc, obs, [], [])
     assert history.get(1, 1).amb_gen == 0
-    detect_slips_and_reset_ambiguities(tc, obs, obs, [], [])
+    detect_slips_and_reset_ambiguities(tc, obs, [], [])
     assert history.get(1, 1).amb_gen == 1
 
 

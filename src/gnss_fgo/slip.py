@@ -140,7 +140,7 @@ def detect_postfit_slips(tc, est, cp_factors):
     return flagged, reset
 
 
-def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
+def detect_slips_and_reset_ambiguities(tc, obs, sat, iu):
     """LLI + multi-freq GF + Doppler-phase slip detection plus outage expiry."""
     nf = tc.nav.nf
     history = tc._sat_states
@@ -151,7 +151,7 @@ def detect_slips_and_reset_ambiguities(tc, obs, obs_sd, sat, iu):
         # Track every band before a gap so returning arcs keep their key generations.
         for f in range(nf):
             history.get(s, f).outage_count = 0
-        lams = get_wavelengths(obs_sd, s, glo_ch=tc.nav.glo_ch)
+        lams = get_wavelengths(obs, s, glo_ch=tc.nav.glo_ch)
         slips = slipped_frequencies(obs, row, s, lams, nf, tow, history, tc.cfg.thres_slip)
         reset_keys.update((s, f) for f in slips)
 
