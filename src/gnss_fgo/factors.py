@@ -206,9 +206,8 @@ def _scalar_cauchy():
 
 def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estimate=None):
     """Eliminate one clock per constellation, frequency and observation type."""
-    if obsb is None or dd.obs_sd is None:
+    if obsb is None or dd.code_valid is None:
         return 0, {}, []
-    obs_sd = dd.obs_sd
     ctx = _DdGraphCtx(tc, graph, values, existing_estimate)
     arm = LeverArm(tc.lever_arm)
     robust = _scalar_cauchy()
@@ -218,18 +217,18 @@ def build_dd_factors(tc, graph, values, obs, obsb, dd, key_pose, existing_estima
     for i, satellite in enumerate(dd.sat):
         s = int(satellite)
         system = SAT_SYS_ARR[s]
-        if system not in obs_sd.sig or dd.ir[i] is None or (system == uGNSS.BDS and _is_bds_geo(s)):
+        if system not in obs.sig or dd.ir[i] is None or (system == uGNSS.BDS and _is_bds_geo(s)):
             continue
         rover, base = dd.iu[i], dd.ir[i]
-        wavelengths = get_wavelengths(obs_sd, s, glo_ch=glo_ch)
+        wavelengths = get_wavelengths(obs, s, glo_ch=glo_ch)
         points = (tc.base_pt, dd.rsb[base, :3], dd.rs[rover, :3])
         for f, code, phase, lam, snr in sd_observations(obs, obsb, rover, base, wavelengths, tc.nav.nf):
-            if obs_sd.P[i, f] == 0:
+            if not dd.code_valid[i, f]:
                 continue
             codes, phases = groups.setdefault((system, f), ([], []))
             row = (s, points, code, snr, phase, lam)
             codes.append(row)
-            if phase is not None and obs_sd.L[i, f] != 0:
+            if phase is not None and dd.phase_valid[i, f]:
                 phases.append(row)
 
     n_dd = 0
@@ -303,7 +302,7 @@ def unbiased_gyro(tc, gyro_mean):
 
 def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
     """Eliminate the common receiver drift for this epoch."""
-    if dd.obs_sd is None:
+    if dd.code_valid is None:
         return
     rows = []
     for s, i in zip(dd.sat, dd.iu):

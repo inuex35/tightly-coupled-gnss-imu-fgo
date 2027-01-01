@@ -1,7 +1,6 @@
 """ImuGnssTc — single-phase IMU/GNSS tightly-coupled FGO runner & epoch flow."""
 
 import logging
-from types import SimpleNamespace
 
 import gtsam
 import numpy as np
@@ -12,6 +11,7 @@ from . import ar as _tc_ar
 from . import factors as _tc_factors
 from . import slip as _tc_slip
 from .config import TcConfig
+from .observation_preparation import PreparedObservations, prepare_observations
 from .slip import SatStateMap
 from .utils import (
     as_imu_arrays,
@@ -208,7 +208,7 @@ def run_tc_epoch(tc, obs, obsb, dd, info):
     key_idx = tc.smoother_node_idx
 
     info['nsat'] = len(dd.sat)
-    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.obs_sd, dd.sat, dd.iu)
+    info['n_slip'] = _tc_slip.detect_slips_and_reset_ambiguities(tc, obs, dd.sat, dd.iu)
     pred_ecef = tc._antenna_ecef(pred_pose)
 
     info['n_dd'], active, cp_factors = _tc_factors.build_dd_factors(
@@ -303,14 +303,15 @@ class ImuGnssTc:
         if rs is not None:
             # Preserve the public precomputed-input path with aligned base rows.
             ir = [(ir_map or {}).get(s) for s in sat]
-            dd = SimpleNamespace(rs=rs, vs=vs, rsb=rsb, sat=sat, el=el, iu=iu, ir=ir, obs_sd=obs_sd)
+            dd = PreparedObservations(sat, iu, ir, el, rs, rsb, vs,
+                                      obs_sd.P != 0 if obs_sd is not None else None,
+                                      obs_sd.L != 0 if obs_sd is not None else None)
         else:
             if self.isam2 is None:
                 self.nav.t = obs.t
-            dd = self.engine.prepare_double_difference_measurements(
-                obs, obsb, pos_pred=self.nav.x[:3].copy()) if obsb is not None else None
+            dd = prepare_observations(self.engine, obs, obsb, self.nav.x[:3].copy())
             if dd is None or len(dd.iu) < 4:
-                dd = SimpleNamespace(sat=(), iu=(), el=(), obs_sd=None)
+                dd = PreparedObservations()
 
         res = run_tc_epoch(self, obs, obsb, dd, {'tc_epoch': self.smoother_node_idx})
         self.epoch += 1
