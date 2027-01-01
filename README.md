@@ -27,7 +27,6 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 The tables and plots below show the v1.2.0 clock-projection baseline on six
 [PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives, using a lever arm of
 (0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
-Full-drive results for the current correlated reference-difference implementation have not yet been measured.
 
 Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
 below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
