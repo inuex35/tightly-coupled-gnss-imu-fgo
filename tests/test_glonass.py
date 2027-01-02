@@ -38,7 +38,7 @@ def test_glonass_ddpr_ddcp_ifb_and_doppler():
     )
     obsb = types.SimpleNamespace(P=np.full((n, 1), 2e7 - 1), L=np.full((n, 1), 1e8 - 1), S=np.full((n, 1), 45.0))
     rs, vs = np.tile([2e7, 0.0, 0.0], (n, 1)), np.tile([0.0, 3e3, 0.0], (n, 1))
-    dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, sat=sats, iu=range(n), ir=range(n),
+    dd = types.SimpleNamespace(rs=rs, vs=vs, rsb=rs, svh=np.zeros(n), sat=sats, iu=range(n), ir=range(n),
                                edt=np.zeros((n, 1), dtype=bool), edtb=np.zeros((n, 1), dtype=bool))
     tc.lever_arm = np.zeros(3)
 

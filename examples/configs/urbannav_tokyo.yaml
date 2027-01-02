@@ -1,0 +1,4 @@
+# F9P nominal velocity accuracy; TAG264 IMU uses TcConfig defaults.
+DOP_SIGMA0: 0.05
+LEVER_ARM: [0.0, 0.0, 0.0]
+DT_FILL: 0.2

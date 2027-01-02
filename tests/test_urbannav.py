@@ -54,16 +54,24 @@ def test_urbannav_f9p_doppler_default_and_override(monkeypatch, tmp_path):
     urban = load_example("run_urbannav")
     monkeypatch.setattr(urban, "_prepare_tokyo", lambda *_: (
         tmp_path / "rov", tmp_path / "base", tmp_path / "nav",
-        tmp_path / "imu", tmp_path / "ref", "0,0,0", "0.2", {}))
+        tmp_path / "imu", tmp_path / "ref"))
     monkeypatch.setattr(urban.runpy, "run_path", lambda *a, **kw: None)
     monkeypatch.setattr(urban, "_print_metrics", lambda *a, **kw: None)
     for value in (None, "0.07"):
-        env = {} if value is None else {"DOP_SIGMA0": value}
+        env = {} if value is None else {"DOP_SIGMA0": value, "LEVER_ARM": "1,2,3",
+                                        "ACC_NOISE": "0.001", "ARMODE": "0", "DT_FILL": "none"}
         monkeypatch.setattr(urban.os, "environ", env)
         monkeypatch.setattr(sys, "argv", ["run_urbannav.py", "Odaiba", "seq",
-                                        "--work-dir", str(tmp_path)])
+                                        "--work-dir", str(tmp_path), "--data-dir", str(tmp_path),
+                                        "--max-epochs", "100"])
         urban.main()
         assert env["DOP_SIGMA0"] == (value or "0.05")
+        assert env["MAX_EP"] == "100"
+        assert env["LEVER_ARM"] == ("1,2,3" if value else "0.0,0.0,0.0")
+        assert env["DT_FILL"] == ("none" if value else "0.2")
+        if value:
+            assert env["ACC_NOISE"] == "0.001"
+            assert env["ARMODE"] == "0"
 
 
 def test_hk_converts_imu_sample_noise_to_density(monkeypatch, tmp_path):
@@ -78,13 +86,52 @@ def test_hk_converts_imu_sample_noise_to_density(monkeypatch, tmp_path):
         "field.linear_acceleration.y,field.linear_acceleration.z\n"
         "1621234560000000000,0,0,0,0,0,9.81\n")
     monkeypatch.setattr(urban, "_fix_rinex_bds_c1i", lambda *_: None)
-    _, _, _, _, _, lever, dt_fill, cfg = urban._prepare_hk(
-        "HK-Medium", data, tmp_path)
-    assert lever == "-0.56,0,-0.21"
-    assert dt_fill == "none"
-    assert {k: float(v) for k, v in cfg.items()} == {
+    urban._prepare_hk("HK-Medium", data, tmp_path)
+    config = urban._load_config(Path(urban.__file__).with_name("configs") / "urbannav_hk.yaml")
+    assert config["LEVER_ARM"] == "-0.56,0.0,-0.21"
+    assert config["DT_FILL"] == "none"
+    assert {k: float(config[k]) for k in ("ACC_NOISE", "GYRO_NOISE", "ACC_BIAS_RW", "GYRO_BIAS_RW")} == {
         "ACC_NOISE": 1.1197412605492375e-02 / np.sqrt(400.0),
         "GYRO_NOISE": 1.0270904839480961e-02 / np.sqrt(400.0),
         "ACC_BIAS_RW": 4.65e-6,
         "GYRO_BIAS_RW": 8.73e-5,
     }
+
+
+def test_batch_frontend_config_from_environment(monkeypatch):
+    import sys
+
+    batch = load_example("run_batch_tc")
+    monkeypatch.setattr(sys, "argv", ["run_batch_tc.py", "rov", "base", "nav", "imu"])
+    for name in ("CACHE", "MAX_EP", "OUT_NPZ", "SAVE_NPZ", "BASE_LLH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ELMIN_DEG", "20")
+    monkeypatch.setenv("THRES_SLIP", "0.2")
+    monkeypatch.setenv("CNR_MIN_DBHZ", "30")
+    monkeypatch.setenv("DOP_SIGMA0", "0.07")
+    calls = {}
+    monkeypatch.setattr(batch, "prepare", lambda *args, **kwargs: calls.update(kwargs) or {})
+    monkeypatch.setattr(batch, "load_imu_csv", lambda *_: None)
+
+    def run(_meas, _imu, cfg, **kwargs):
+        assert cfg.tc.dop_sigma0 == 0.07
+        return {}
+
+    monkeypatch.setattr(batch, "run_batch", run)
+    batch.main()
+    assert calls["elmin_deg"] == 20
+    assert calls["gf_jump"] == 0.2
+    assert calls["cnr_min_dbhz"] == 30
+
+
+def test_urbannav_yaml_override(monkeypatch, tmp_path):
+    urban = load_example("run_urbannav")
+    env = {"DOP_SIGMA0": "0.06"}
+    monkeypatch.setattr(urban.os, "environ", env)
+    config = tmp_path / "custom.yaml"
+    config.write_text("DOP_SIGMA0: 0.07\nLEVER_ARM: [1, 2, 3]\nARMODE: 0\n")
+    urban._apply_config("HK-Deep", config)
+    assert env["DOP_SIGMA0"] == "0.06"
+    assert env["LEVER_ARM"] == "1,2,3"
+    assert env["ARMODE"] == "0"
+    assert float(env["ACC_NOISE"]) == 1.1197412605492375e-02 / np.sqrt(400.0)

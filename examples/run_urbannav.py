@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+from dataclasses import fields
 import os
 import re
 import runpy
@@ -10,7 +11,9 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import yaml
 from cssrlib.gnss import ecef2pos, pos2ecef, xyz2enu
+from gnss_fgo.config import TcConfig
 
 _REF_HDR = (
     "GPS TOW (s),GPS Week,Latitude (deg),Longitude (deg),Ellipsoid Height (m),"
@@ -60,12 +63,7 @@ def _prepare_tokyo(name: str, data_root: Path, work: Path):
         g.write(hdr + "\n")
         g.write(f.read())
 
-    # UrbanNav Tokyo has no published IMU->antenna lever arm (reference.csv is
-    # aligned to the antenna up to a fixed ~0.72 m East base/datum offset).
-    lever = "0,0,0"
-    # TAG264 (50 Hz): published noise densities are unavailable; retain the
-    # estimator's TAG300-based IMU defaults as an approximate profile.
-    return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2", {}
+    return rov, base, src / "base.nav", imu_csv, ref_csv
 
 
 def _prepare_hk(name: str, data_root: Path, work: Path):
@@ -115,18 +113,30 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
             imu_rows.append((tow, wk, ay, -ax, az, np.rad2deg(gy), np.rad2deg(-gx), np.rad2deg(gz)))
     imu_csv = work / "imu_flu.csv"
     np.savetxt(imu_csv, imu_rows, delimiter=",", header=_IMU_HDR, comments="")
-    # Legacy imu_utils-format calibration: n is sample noise, w is bias
-    # instability (not bias diffusion). Convert n at 400 Hz to density;
-    # retain the previous approximate Xsens bias random-walk parameters.
-    imu_cfg = {
-        "ACC_NOISE": str(1.1197412605492375e-02 / np.sqrt(400.0)),
-        "GYRO_NOISE": str(1.0270904839480961e-02 / np.sqrt(400.0)),
-        "ACC_BIAS_RW": "4.65e-6",
-        "GYRO_BIAS_RW": "8.73e-5",
+    return rov, base, satref / nav_name, imu_csv, ref_csv
+
+
+def _load_config(path: Path) -> dict:
+    """Read estimator settings from YAML using the existing environment API."""
+    with path.open() as f:
+        config = yaml.safe_load(f) or {}
+    allowed = {f.name.upper() for f in fields(TcConfig)} | {
+        "LEVER_ARM", "DT_FILL", "MAX_EP", "BASE_MAXAGE", "BASE_LLH",
+        "BATCH_SOLVER", "BATCH_MAX_ITERS", "AR_LAMBDA_WORKERS", "AR_RATIO",
     }
-    # Rear shared F9P antenna: Xsens->antenna RFU (0, -0.56, -0.21) m
-    # (UrbanNav issue #34), converted to FLU.
-    return rov, base, satref / nav_name, imu_csv, ref_csv, "-0.56,0,-0.21", "none", imu_cfg
+    if not isinstance(config, dict) or not config.keys() <= allowed:
+        raise ValueError(f"Invalid estimator settings in {path}; see config.py")
+    return {k: ",".join(map(str, v)) if isinstance(v, list) else str(v)
+            for k, v in config.items()}
+
+
+def _apply_config(sequence, path=None):
+    profile = "urbannav_tokyo.yaml" if sequence in ("Odaiba", "Shinjuku") else "urbannav_hk.yaml"
+    settings = _load_config(Path(__file__).with_name("configs") / profile)
+    if path is not None:
+        settings.update(_load_config(path))
+    for k, v in settings.items():
+        os.environ.setdefault(k, v)
 
 
 def _print_metrics(npz_path: Path, *, tokyo: bool) -> None:
@@ -159,30 +169,33 @@ def _print_metrics(npz_path: Path, *, tokyo: bool) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Use --config for YAML estimator settings; environment variables take precedence.")
     parser.add_argument("sequence", choices=("Odaiba", "Shinjuku", "HK-Medium",
                                             "HK-Deep", "HK-Harsh", "HK-Tunnel"))
     parser.add_argument("mode", choices=("seq", "batch"), nargs="?", default="seq")
-    parser.add_argument("--work-dir", type=Path)
+    parser.add_argument("--config", type=Path, help="YAML overrides for the dataset profile")
+    parser.add_argument("--data-dir", type=Path, help="UrbanNav root (default: URBANNAV_DIR or data/UrbanNav)")
+    parser.add_argument("--work-dir", type=Path, help="Prepared files and result NPZ directory")
+    parser.add_argument("--max-epochs", type=int, help="Limit processed epochs (default: MAX_EP or all)")
     args = parser.parse_args()
     seq, mode = args.sequence, args.mode
-    data_root = Path(os.environ.get("URBANNAV_DIR", "data/UrbanNav"))
+    data_root = args.data_dir or Path(os.environ.get("URBANNAV_DIR", "data/UrbanNav"))
+    if args.max_epochs is not None:
+        if args.max_epochs <= 0:
+            parser.error("--max-epochs must be positive")
+        os.environ["MAX_EP"] = str(args.max_epochs)
     work = args.work_dir or Path(f"/tmp/urbannav_{seq.lower()}")
     work.mkdir(parents=True, exist_ok=True)
 
+    _apply_config(seq, args.config)
     if seq in ("Odaiba", "Shinjuku"):
-        rov, base, nav, imu, ref, lever, dt_fill, imu_cfg = _prepare_tokyo(seq, data_root, work)
+        rov, base, nav, imu, ref = _prepare_tokyo(seq, data_root, work)
     else:
-        rov, base, nav, imu, ref, lever, dt_fill, imu_cfg = _prepare_hk(seq, data_root, work)
+        rov, base, nav, imu, ref = _prepare_hk(seq, data_root, work)
 
     out_npz = work / f"{mode}.npz"
-    os.environ.setdefault("LEVER_ARM", lever)
-    os.environ.setdefault("DT_FILL", dt_fill)
-    # F9P velocity accuracy is 0.05 m/s (50% at 30 m/s); use it as a
-    # nominal raw Doppler scale, not a measured per-satellite standard deviation.
-    os.environ.setdefault("DOP_SIGMA0", "0.05")
-    for k, v in imu_cfg.items():
-        os.environ.setdefault(k, v)
     os.environ["SAVE_NPZ" if mode == "seq" else "OUT_NPZ"] = str(out_npz)
 
     script = Path(__file__).with_name("run_imu_gnss_tc.py" if mode == "seq" else "run_batch_tc.py")

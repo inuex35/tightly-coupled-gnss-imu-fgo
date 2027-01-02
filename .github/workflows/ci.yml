@@ -18,7 +18,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y libeigen3-dev ninja-build
           pip install --pre --upgrade gtsam-develop
-          pip install pytest pyflakes -e .
+          pip install pytest pyflakes -e ".[benchmark]"
       - name: Lint (pyflakes)
         run: python -m pyflakes src/gnss_fgo/ tests/ examples/
       - name: Unit tests

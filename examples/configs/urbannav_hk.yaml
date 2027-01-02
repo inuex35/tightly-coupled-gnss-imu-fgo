@@ -1,0 +1,9 @@
+# Rear splitter F9P antenna, Xsens body FLU.
+DOP_SIGMA0: 0.05
+LEVER_ARM: [-0.56, 0.0, -0.21]
+DT_FILL: none
+# Published sample noise divided by sqrt(400); approximate bias diffusion.
+ACC_NOISE: 0.0005598706302746188
+GYRO_NOISE: 0.000513545241974048
+ACC_BIAS_RW: 4.65e-6
+GYRO_BIAS_RW: 8.73e-5

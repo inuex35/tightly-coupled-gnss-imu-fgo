@@ -16,13 +16,43 @@ For Hong Kong, use `HK-{Medium,Deep,Harsh}/` with `gnss/*.obs`,
 `imu.csv` (Xsens), `gt.txt`, and `SatRef/` containing the decoded HKSC
 1 Hz observation files (DOY 137 hour 02, 141 hour 06, 138 hours 03–04)
 and merged RINEX 3 navigation files for those days. See the filenames in
-`examples/run_urbannav.py`.
+`examples/run_urbannav.py`. Install the benchmark extra: `pip install -e ".[benchmark]"`.
 
 ```bash
-URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py Odaiba seq
-URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py Shinjuku batch
-URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py HK-Deep seq
+python examples/run_urbannav.py Odaiba seq --data-dir /path/to/UrbanNav
+python examples/run_urbannav.py Shinjuku batch --data-dir /path/to/UrbanNav
+python examples/run_urbannav.py HK-Deep seq --data-dir /path/to/UrbanNav
 ```
+
+The script saves prepared inputs and `seq.npz` or `batch.npz` in
+`--work-dir` (default: `/tmp/urbannav_<sequence>`). `URBANNAV_DIR` can also
+set the data root. Dataset defaults are in
+[`urbannav_tokyo.yaml`](../examples/configs/urbannav_tokyo.yaml) and
+[`urbannav_hk.yaml`](../examples/configs/urbannav_hk.yaml).
+Override any setting with a YAML file, for example `custom.yaml`:
+
+```yaml
+DOP_SIGMA0: 0.05
+ARMODE: 2
+FLS_LAG: 2
+LEVER_ARM: [-0.56, 0, -0.21]
+```
+
+Run with:
+
+```bash
+python examples/run_urbannav.py HK-Deep seq --data-dir /path/to/UrbanNav \
+  --config custom.yaml --work-dir results/hk-deep --max-epochs 1000
+```
+
+- IMU: `ACC_NOISE`, `GYRO_NOISE`, `ACC_BIAS_RW`, `GYRO_BIAS_RW`
+- GNSS: `ERR_A`, `ERR_ERATIO_PR`, `ELMIN_DEG`, `CNR_MIN_DBHZ`, `DOP_SIGMA0`, `DT_FILL`
+- Vehicle: `LEVER_ARM`, `NHC_LEVER`, `NHC_SIGMA_LAT`, `NHC_SIGMA_VERT`, `NHC_CALIB_RW`
+- Estimation: `MAX_EP`, `ARMODE` (seq: 0/off, 1/continuous, 2/fix-and-hold), `FLS_LAG` (seq), `AR_RATIO` and `BATCH_MAX_ITERS` (batch)
+
+See [config.py](../src/gnss_fgo/config.py) for complete parameters and units.
+Precedence: command-line epoch limit, environment variables, custom YAML,
+dataset YAML, estimator defaults.
 
 Epochs without ground truth within 0.1 s remain in the estimator but are
 excluded from error statistics. Tokyo uses a 0.2 s gap-fill interval;
@@ -62,18 +92,21 @@ remain shared defaults, not receiver-specific specifications.
 
 GTSAM 4.3.2.dev202701011654, cssrlib-numba pinned by the project,
 ambiguity resolution enabled. Batch results used SciPy 2.0.0rc1.
+Sequential Doppler uses valid rover observations independently of common
+rover/base observations, including epochs without common satellites.
+Code and carrier-phase processing is unchanged.
 
 ### Raw antenna vs reference
 
 | Sequence | Mode | GT epochs | FIX (%) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Odaiba | seq | 6,206/6,206 | 50.95 | 0.802 | 0.723 | 2.96 | 99.81 | 0.721 | 5.68 |
+| Odaiba | seq | 6,206/6,206 | 50.98 | 0.791 | 0.722 | 2.27 | 99.92 | 0.722 | 5.68 |
 | Odaiba | batch | 6,206/6,206 | 63.49 | 1.033 | 0.720 | 0.16 | 100.00 | 0.722 | 2.29 |
-| Shinjuku | seq | 10,476/10,476 | 50.32 | 2.789 | 0.760 | 1.92 | 86.94 | 1.776 | 12.58 |
+| Shinjuku | seq | 10,476/10,476 | 50.11 | 1.542 | 0.755 | 2.17 | 91.15 | 0.758 | 8.65 |
 | Shinjuku | batch | 10,476/10,476 | 65.71 | 1.444 | 0.743 | 2.97 | 93.86 | 0.772 | 5.87 |
-| HK-Medium | seq | 786/786 | 4.58 | 3.299 | 1.600 | 2.93 | 77.35 | 0.621 | 15.37 |
-| HK-Deep | seq | 1,535/1,535 | 27.82 | 1.724 | 0.745 | 3.91 | 91.01 | 0.741 | 6.08 |
-| HK-Harsh | seq | 2,312/3,350 | 7.31 | 4.380 | 3.078 | 0.13 | 46.37 | 1.726 | 14.70 |
+| HK-Medium | seq | 786/786 | 4.71 | 3.428 | 1.878 | 0.51 | 67.81 | 0.621 | 10.35 |
+| HK-Deep | seq | 1,535/1,535 | 27.82 | 1.607 | 0.739 | 4.10 | 91.21 | 0.741 | 4.88 |
+| HK-Harsh | seq | 2,312/3,350 | 5.93 | 5.472 | 3.141 | 0.91 | 47.40 | 1.601 | 19.18 |
 
 ### Tokyo datum-aligned diagnostic
 
@@ -82,7 +115,7 @@ the aligned error is not absolute positioning accuracy.
 
 | Sequence | Mode | Fitted ENU offset (m) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| Odaiba | seq | (-0.709, -0.009, -0.058) | 0.449 | 0.070 | 84.66 | 99.81 | 0.058 | 5.43 |
+| Odaiba | seq | (-0.709, -0.009, -0.058) | 0.408 | 0.066 | 86.00 | 99.89 | 0.077 | 5.43 |
 | Odaiba | batch | (-0.710, -0.011, -0.066) | 0.588 | 0.050 | 77.88 | 100.00 | 0.060 | 1.74 |
-| Shinjuku | seq | (-0.722, -0.036, -0.069) | 2.809 | 0.123 | 78.64 | 86.98 | 1.765 | 12.60 |
+| Shinjuku | seq | (-0.721, -0.036, -0.073) | 1.459 | 0.107 | 81.41 | 90.25 | 0.159 | 9.01 |
 | Shinjuku | batch | (-0.727, -0.033, -0.073) | 1.224 | 0.086 | 84.67 | 94.64 | 0.179 | 5.72 |

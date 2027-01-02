@@ -64,6 +64,7 @@ def main():
         sys.exit(__doc__)
     rover, base, nav, imu_csv = sys.argv[1:5]
     ref_csv = sys.argv[5] if len(sys.argv) > 5 else None
+    cfg = BatchConfig()
     cache = os.environ.get("CACHE")
     max_ep = int(os.environ["MAX_EP"]) if "MAX_EP" in os.environ else None
 
@@ -72,7 +73,8 @@ def main():
         print(f"front end: loaded {cache}")
     else:
         meas = prepare(rover, base, nav, base_ecef_from_env(), max_ep,
-                       dt_fill=observation_fill_from_env())
+                       elmin_deg=cfg.tc.elmin_deg, gf_jump=cfg.tc.thres_slip,
+                       dt_fill=observation_fill_from_env(), cnr_min_dbhz=cfg.tc.cnr_min_dbhz)
         if cache:
             save(cache, meas)
     if max_ep and len(meas["tow"]) > max_ep:
@@ -81,7 +83,6 @@ def main():
                     dop=meas["dop"][meas["dop"][:, 0] < max_ep])
 
     out_npz = os.environ.get("OUT_NPZ") or os.environ.get("SAVE_NPZ")
-    cfg = BatchConfig()
     print(f"lever arm (FLU) {cfg.lever}, solver {cfg.solver}")
     res = run_batch(meas, load_imu_csv(imu_csv), cfg, compute_stds=bool(out_npz))
 

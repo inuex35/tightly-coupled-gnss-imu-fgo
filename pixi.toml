@@ -9,6 +9,7 @@ python = ">=3.11,<3.13"
 pip = "*"
 numpy = "*"
 pytest = "*"
+pyyaml = "*"
 git = "*"
 
 [pypi-dependencies]
