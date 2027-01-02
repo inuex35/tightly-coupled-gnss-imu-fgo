@@ -48,7 +48,7 @@ the aligned error is not absolute positioning accuracy.
 
 ## Trajectories and error
 
-Left: FIX/FLOAT, middle: GT-matched raw 3D error (color clipped at 3 m), right: unclipped error vs time. Black: ground truth; green: FIX.
+Tokyo: FIX/FLOAT and datum-aligned 3D error (0–0.5 m color scale), using the fitted offsets in the table above. Hong Kong: raw GT-matched error (0–3 m color scale). Harsh epochs without GT are not error-colored.
 
 ### Tokyo — sequential
 
@@ -64,5 +64,6 @@ Left: FIX/FLOAT, middle: GT-matched raw 3D error (color clipped at 3 m), right: 
 
 ```bash
 python examples/plot_urbannav.py Odaiba=results/Odaiba-seq/seq.npz \
-  Shinjuku=results/Shinjuku-seq/seq.npz -o docs/urbannav_tokyo_seq.png
+  Shinjuku=results/Shinjuku-seq/seq.npz --align-fix --map-only --clip 0.5 \
+  -o docs/urbannav_tokyo_seq.png
 ```

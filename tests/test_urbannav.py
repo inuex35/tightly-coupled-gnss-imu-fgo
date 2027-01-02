@@ -135,3 +135,21 @@ def test_urbannav_yaml_override(monkeypatch, tmp_path):
     assert env["LEVER_ARM"] == "1,2,3"
     assert env["ARMODE"] == "0"
     assert float(env["ACC_NOISE"]) == 1.1197412605492375e-02 / np.sqrt(400.0)
+
+
+def test_plot_datum_alignment_uses_only_gt_matched_fix(monkeypatch):
+    from cssrlib.gnss import ecef2pos, xyz2enu
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "examples"))
+    plot = load_example("plot_urbannav")
+    base = np.array([-3950000., 3350000., 3700000.])
+    R = xyz2enu(ecef2pos(base))
+    truth = np.tile(base, (4, 1))
+    truth[3] = np.nan
+    offset = np.array([-0.72, 0.03, -0.05])
+    sol = base + np.array([offset, offset, offset + [2., 0., 0.], [9., 9., 9.]]) @ R
+    corrected, fitted = plot.datum_aligned_solution(sol, truth, base,
+                                                    np.array([True, True, False, True]))
+    np.testing.assert_allclose(fitted, offset, atol=1e-8)
+    np.testing.assert_allclose((corrected[:3] - truth[:3]) @ R.T,
+                               [[0., 0., 0.], [0., 0., 0.], [2., 0., 0.]], atol=1e-8)
