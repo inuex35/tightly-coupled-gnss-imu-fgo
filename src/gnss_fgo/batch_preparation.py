@@ -48,12 +48,14 @@ def _doppler_rows(out, k, obs, rs, vs, pos0, up, elmin, glo_ch=None):
 
 def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
             elmin_deg=TcConfig.elmin_deg, gf_jump=TcConfig.thres_slip,
-            sigs_rover=None, sigs_base=None, log=print):
+            sigs_rover=None, sigs_base=None, log=print, dt_fill=0.2,
+            cnr_min_dbhz=TcConfig.cnr_min_dbhz):
     """Decode the RINEX files and build the batch measurement arrays."""
     dec, decb, nav = open_rinex(rover_obs, base_obs, nav_file, sigs_rover, sigs_base)
     rb = np.asarray(base_ecef if base_ecef is not None else decb.pos, float)
     nav.rb = list(rb)
     nav.elmin = np.deg2rad(elmin_deg)
+    nav.cnr_min = cnr_min_dbhz
     nav.sat_band_plan = True
     rtk = rtkpos(nav, dec.pos)
     pos0 = np.array(dec.pos, float)
@@ -65,7 +67,7 @@ def prepare(rover_obs, base_obs, nav_file, base_ecef=None, max_epochs=None,
     arcs = {}
     last_tb, n_arc = None, 0
     t0 = time.perf_counter()
-    epochs = rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=0.2)
+    epochs = rn.sync_obs_hold(dec, decb, maxage=nav.maxtdiff, dt_fill=dt_fill)
     for k, (obs, obsb, _) in enumerate(islice(epochs, max_epochs or None)):
         tow.append(gn.time2gpst(obs.t)[1])
         dd = rtk.prepare_common_observations(obs, obsb, pos_pred=dec.pos)

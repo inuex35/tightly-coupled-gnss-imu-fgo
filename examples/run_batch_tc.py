@@ -10,6 +10,7 @@ Env (besides the BatchConfig ones, see src/gnss_fgo/config.py):
   LEVER_ARM  antenna in body FLU [m]; tokyo 0.31,0,0.55, nagoya 0.593,0.670,1.216
   CACHE      .npz of the front-end arrays: read if present, else written
   MAX_EP     process only the first MAX_EP rover epochs
+  DT_FILL    gap-fill interval in seconds (default 0.2; none disables)
   OUT_NPZ    write trajectories, FIX flags and integer relations here
 
 The LM solves run on gtsam.cuda (cuDSS) when available, else on the CPU.
@@ -20,6 +21,7 @@ import sys
 import numpy as np
 
 from gnss_fgo.batch import BatchConfig, load, load_imu_csv, prepare, run_batch, save
+from gnss_fgo.config import observation_fill_from_env
 
 
 def base_ecef_from_env():
@@ -32,11 +34,16 @@ def base_ecef_from_env():
 
 def reference_ecef(path, tow):
     """reference.csv ECEF (antenna phase centre) at the rover epochs; NaN if missing."""
-    ref = np.loadtxt(path, delimiter=",", skiprows=1)
-    idx = {round(t, 1): i for i, t in enumerate(ref[:, 0])}
-    sel = np.array([idx.get(round(t, 1), -1) for t in tow])
+    ref = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
     out = np.full((len(tow), 3), np.nan)
-    out[sel >= 0] = ref[sel[sel >= 0], 5:8]
+    if not len(ref):
+        return out
+    times = ref[:, 0]
+    right = np.clip(np.searchsorted(times, tow), 0, len(times) - 1)
+    left = np.maximum(right - 1, 0)
+    sel = np.where(abs(times[left] - tow) <= abs(times[right] - tow), left, right)
+    valid = abs(times[sel] - tow) <= 0.1 + 1e-8
+    out[valid] = ref[sel[valid], 5:8]
     return out
 
 
@@ -57,6 +64,7 @@ def main():
         sys.exit(__doc__)
     rover, base, nav, imu_csv = sys.argv[1:5]
     ref_csv = sys.argv[5] if len(sys.argv) > 5 else None
+    cfg = BatchConfig()
     cache = os.environ.get("CACHE")
     max_ep = int(os.environ["MAX_EP"]) if "MAX_EP" in os.environ else None
 
@@ -64,7 +72,9 @@ def main():
         meas = load(cache)
         print(f"front end: loaded {cache}")
     else:
-        meas = prepare(rover, base, nav, base_ecef_from_env(), max_ep)
+        meas = prepare(rover, base, nav, base_ecef_from_env(), max_ep,
+                       elmin_deg=cfg.tc.elmin_deg, gf_jump=cfg.tc.thres_slip,
+                       dt_fill=observation_fill_from_env(), cnr_min_dbhz=cfg.tc.cnr_min_dbhz)
         if cache:
             save(cache, meas)
     if max_ep and len(meas["tow"]) > max_ep:
@@ -73,7 +83,6 @@ def main():
                     dop=meas["dop"][meas["dop"][:, 0] < max_ep])
 
     out_npz = os.environ.get("OUT_NPZ") or os.environ.get("SAVE_NPZ")
-    cfg = BatchConfig()
     print(f"lever arm (FLU) {cfg.lever}, solver {cfg.solver}")
     res = run_batch(meas, load_imu_csv(imu_csv), cfg, compute_stds=bool(out_npz))
 

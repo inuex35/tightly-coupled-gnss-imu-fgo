@@ -10,6 +10,7 @@ Environment variables:
   MAX_EP       : max epochs (default: end of rover.obs)
   LEVER_ARM    : lever arm x,y,z in body FLU (default "0.31,0,0.55")
   SAVE_NPZ     : write per-epoch diagnostics to this path
+  DT_FILL      : gap-fill interval in seconds (default 0.2; none disables)
   (pipeline knobs: every TcConfig field is an env var — see config.py)
 """
 
@@ -23,7 +24,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 import cssrlib.rinex as rn
 import cssrlib.gnss as gn
-from gnss_fgo.config import lever_arm_from_env
+from gnss_fgo.config import lever_arm_from_env, observation_fill_from_env
 from gnss_fgo import ImuGnssTc, load_imu_csv
 from gnss_fgo.utils import open_rinex
 
@@ -82,17 +83,21 @@ def main():
     results = []
     ref_match_dt_max = 0.0
     maxage = float(os.environ.get('BASE_MAXAGE', '30.0'))
-    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=0.2)
+    sync_gen = rn.sync_obs_hold(dec, decb, maxage=maxage, dt_fill=observation_fill_from_env())
     for ne, (obs, obsb, _) in enumerate(islice(sync_gen, nep)):
         _, tow_obs = gn.time2gpst(obs.t)
         ri_ref = int(np.argmin(np.abs(ref_tows - tow_obs)))
-        ref_match_dt_max = max(ref_match_dt_max,
-                               abs(float(ref_tows[ri_ref]) - float(tow_obs)))
-        ref_ecef, ref_vel = ref[ri_ref, 1:4], ref[ri_ref, 4:]
+        dt_ref = abs(float(ref_tows[ri_ref]) - float(tow_obs))
+        if dt_ref <= 0.1 + 1e-8:
+            ref_match_dt_max = max(ref_match_dt_max, dt_ref)
+            ref_ecef, ref_vel = ref[ri_ref, 1:4], ref[ri_ref, 4:]
+        else:
+            ref_ecef = ref_vel = np.full(3, np.nan)
 
         sol, tag, nb, info = tc.process(obs, obsb)
 
-        enu_err = gn.ecef2enu(gn.ecef2pos(ref_ecef), sol - ref_ecef)
+        enu_err = (gn.ecef2enu(gn.ecef2pos(ref_ecef), sol - ref_ecef)
+                   if dt_ref <= 0.1 + 1e-8 else np.full(3, np.nan))
         err_3d = np.linalg.norm(sol - ref_ecef)
         smode = {'FIX': 4, 'FLT': 5}.get(tag, 0)
         rec = dict(enu=enu_err, err3d=err_3d, smode=smode)
@@ -137,17 +142,20 @@ def main():
         return
 
     out = {key: np.array([r[key] for r in results]) for key in results[0]}
-    err_all = out['err3d']
-    fix = out['smode'] == 4
-    n_flt = np.count_nonzero(out['smode'] == 5)
-    print(f"\nAll ({len(results)} ep, {fix.sum()} fix ({100*fix.mean():.1f}%), {n_flt} flt):")
-    print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
-          f"median: {np.median(err_all):.4f}m, "
-          f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
-    for axis, errors in zip('ENU', out['enu'].T):
-        print(f"  {axis} RMS:  {np.sqrt(np.mean(errors**2)):.4f}m")
-    if fix.any():
-        print(f"  Fix 3D RMS: {np.sqrt(np.mean(err_all[fix]**2)):.4f}m")
+    valid = np.isfinite(out['err3d'])
+    err_all = out['err3d'][valid]
+    fix = out['smode'][valid] == 4
+    n_flt = np.count_nonzero(out['smode'][valid] == 5)
+    if valid.any():
+        print(f"\nAll ({valid.sum()}/{len(results)} ep with GT, "
+              f"{fix.sum()} fix ({100*fix.mean():.1f}%), {n_flt} flt):")
+        print(f"  3D RMS: {np.sqrt(np.mean(err_all**2)):.4f}m, "
+              f"median: {np.median(err_all):.4f}m, "
+              f"<50cm: {100.0*np.mean(err_all < 0.5):.1f}%")
+        for axis, errors in zip('ENU', out['enu'][valid].T):
+            print(f"  {axis} RMS:  {np.sqrt(np.mean(errors**2)):.4f}m")
+        if fix.any():
+            print(f"  Fix 3D RMS: {np.sqrt(np.mean(err_all[fix]**2)):.4f}m")
 
     if savefile:
         out['base_xyz'] = base_ecef

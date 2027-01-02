@@ -9,7 +9,7 @@
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
 - **Run on your own data** — supply `rover.obs`, `base.obs`, `base.nav`, `imu.csv`, and `LEVER_ARM` for online-style **Sequential** or highest-accuracy **Batch** post-processing
-- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset))
+- **Reproduce urban benchmarks** — end-to-end evaluation on 6 full urban drives in Tokyo & Nagoya ([PPC-Dataset](https://github.com/taroz/PPC-Dataset)) and UrbanNav Tokyo/Hong Kong datasets
 - **Embed or extend in Python** — call `ImuGnssTc` / `run_batch` as a library or swap GTSAM factors, robust noise, and AR strategies
 
 ![overview](docs/overview.png)
@@ -66,6 +66,11 @@ The batch results below predate the shared AR candidate checks described in
 
 ![nagoya_batch](docs/nagoya_batch.png)
 
+### UrbanNav
+
+See [UrbanNav benchmark](docs/urbannav.md) for setup, Tokyo/Hong Kong results,
+and evaluation conventions.
+
 ## Quick start
 
 Requires GTSAM's Pose3 NHC API (tested with `gtsam-develop 4.3.2.dev202612311641`).
@@ -117,4 +122,4 @@ Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields wi
 
 ## License
 
-BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset).
+BSD 3-Clause. Built on [GTSAM](https://github.com/borglab/gtsam) and [cssrlib](https://github.com/hirokawa/cssrlib); evaluated on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) and [UrbanNav](https://github.com/IPNL-POLYU/UrbanNavDataset).

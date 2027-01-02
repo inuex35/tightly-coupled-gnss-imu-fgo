@@ -18,6 +18,7 @@ dependencies = [
 
 [project.optional-dependencies]
 plot = ["matplotlib"]
+benchmark = ["PyYAML>=6"]
 
 [project.urls]
 Repository = "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"

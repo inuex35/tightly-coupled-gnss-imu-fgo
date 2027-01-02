@@ -4,9 +4,10 @@ from dataclasses import dataclass, field
 
 import gtsam
 import numpy as np
+from cssrlib.ephemeris import satposs
 from cssrlib.gnss import SAT_SYS_ARR, geodist, sat2prn, uGNSS, uTYP
 
-from .utils import CAUCHY_K, get_wavelengths, matching_signal_column
+from .utils import CAUCHY_K, SYSTEMS, get_wavelengths, matching_signal_column
 
 # GTSAM exposes measurement models under gnss and factors at the top level.
 # Keep the binding paths here for both solvers and ambiguity resolution.
@@ -300,15 +301,37 @@ def unbiased_gyro(tc, gyro_mean):
     return np.asarray(gyro_mean, dtype=float) - bias_gyro
 
 
-def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
-    """Eliminate the common receiver drift for this epoch."""
+def rover_doppler_rows(tc, obs, dd, receiver):
+    """Use rover Doppler even if there are no common rover/base satellites."""
+    if not len(obs.sat):
+        return []
     if dd is None:
-        return
+        rs, vs, _, svh, _ = satposs(obs, tc.nav)
+        common = set()
+    else:
+        rs, vs, svh = dd.rs, dd.vs, dd.svh
+        common = set(dd.iu)
     rows = []
-    for s, i in zip(dd.sat, dd.iu):
-        signal = doppler_signal(obs, i, int(s), tc.nav.glo_ch, tc.nav.nf)
-        if signal is not None:
-            rows.append((dd.rs[i, :3], dd.vs[i, :3], *signal))
+    for i, sat in enumerate(obs.sat):
+        signal = doppler_signal(obs, i, int(sat), tc.nav.glo_ch, tc.nav.nf)
+        if signal is None:
+            continue
+        if i not in common:
+            # Common rows have already passed receiver QC. Check independent
+            # rover-only rows with the same satellite health, elevation and C/N0 policy.
+            if sat2prn(int(sat))[0] not in SYSTEMS or svh[i] != 0 or not np.any(rs[i, :3]):
+                continue
+            los = rs[i, :3] - receiver
+            el = np.arcsin(np.clip(los @ tc.R_enu2ecef[:, 2] / np.linalg.norm(los), -1., 1.))
+            if el < tc.nav.elmin or (0 < signal[2] < tc.cfg.cnr_min_dbhz):
+                continue
+        rows.append((rs[i, :3], vs[i, :3], *signal))
+    return rows
+
+
+def add_sd_doppler_factors(tc, graph, key_idx, obs, dd, pred_ecef, omega, info):
+    """Eliminate the common receiver drift from valid rover Doppler."""
+    rows = rover_doppler_rows(tc, obs, dd, pred_ecef)
     if len(rows) < 2:
         return
 

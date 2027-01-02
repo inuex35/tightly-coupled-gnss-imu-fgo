@@ -27,6 +27,12 @@ def lever_arm_from_env():
     return np.repeat(values, 3) if values.size == 1 else values
 
 
+def observation_fill_from_env():
+    """GNSS epoch spacing for gap filling; 'none' or '0' disables filling."""
+    value = os.getenv("DT_FILL", "0.2").strip().lower()
+    return None if value in ("", "none", "0") else float(value)
+
+
 @dataclass
 class TcConfig:
     """Minimal physical & statistical parameters for ImuGnssTc (env-overridable)."""
