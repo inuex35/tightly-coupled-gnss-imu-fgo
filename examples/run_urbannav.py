@@ -120,7 +120,9 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
     #   acc_w = 15 ug / sqrt(1000 s) = 1.47e-4 / 31.62 = 4.65e-6 m/s^2/sqrt(s)
     #   gyr_w = 18 deg/hr = 8.73e-5 rad/s (kept un-divided for thermal drift, as in utils.py)
     imu_cfg = {"ACC_NOISE": "2.89e-3", "GYRO_NOISE": "4.04e-3", "ACC_BIAS_RW": "4.65e-6", "GYRO_BIAS_RW": "8.73e-5"}
-    return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none", imu_cfg
+    # Rear shared F9P antenna: Xsens->antenna RFU (0, -0.56, -0.21) m
+    # (UrbanNav issue #34), converted to FLU.
+    return rov, base, satref / nav_name, imu_csv, ref_csv, "-0.56,0,-0.21", "none", imu_cfg
 
 
 def _print_metrics(npz_path: Path, *, tokyo: bool) -> None:

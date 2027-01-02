@@ -12,9 +12,9 @@ and the 1 Hz HKSC observations and navigation messages from
 [Hong Kong SatRef](https://www.geodetic.gov.hk/en/rinex/ftp_RINEX.htm).
 No LiDAR or camera data is required. For Tokyo, use
 `Tokyo/Tokyo_Data/{Odaiba,Shinjuku}/` under `URBANNAV_DIR`.
-For Hong Kong, use `HK-{Medium,Deep,Harsh,Tunnel}/` with `gnss/*.obs`,
+For Hong Kong, use `HK-{Medium,Deep,Harsh}/` with `gnss/*.obs`,
 `imu.csv` (Xsens), `gt.txt`, and `SatRef/` containing the decoded HKSC
-1 Hz observation files (DOY 137 hour 02, 141 hour 06, 138 hours 03–04 and 07)
+1 Hz observation files (DOY 137 hour 02, 141 hour 06, 138 hours 03–04)
 and merged RINEX 3 navigation files for those days. See the filenames in
 `examples/run_urbannav.py`.
 
@@ -28,33 +28,33 @@ Epochs without ground truth within 0.1 s remain in the estimator but are
 excluded from error statistics. Tokyo uses a 0.2 s gap-fill interval;
 Hong Kong retains native 1 Hz observation epochs. AR is enabled by default.
 
-## Historical results (December 2026, pre-v1.2.0)
+HK-Tunnel is excluded because of the prolonged complete GNSS outage.
 
-The original PR measured these results on the older implementation.
-Tokyo numbers use a FIX-fitted ENU offset; Hong Kong numbers are raw.
-The updated benchmark is being rerun against the current implementation.
+The Hong Kong splitter F9P shares the rear geodetic antenna with SPAN-CPT.
+Use the Xsens-to-antenna FLU lever arm (-0.560, 0, -0.210) m
+([UrbanNav #34](https://github.com/IPNL-POLYU/UrbanNavDataset/issues/34#issuecomment-1367958518)).
+The Medium reference is exported at the shared antenna L1 phase center
+([UrbanNav #95](https://github.com/IPNL-POLYU/UrbanNavDataset/issues/95#issuecomment-6394701200));
+we assume the same reference-point convention for Deep and Harsh.
 
-## Tokyo (`u-blox F9P`, 5 Hz) — ENU-Datum-Corrected
+## Current results
 
-### Sequential
+GTSAM 4.3.2.dev202701011654, ambiguity resolution enabled.
+Remaining reruns are in progress.
 
-| Sequence | Epochs | FIX Rate | ALL median | ALL `<0.5 m` | ALL `<3 m` | ALL `<5 m` | ALL 3D RMS | FIX 3D RMS | ALL Max |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Odaiba** | 6,206 | 50.9% | 0.068 m | 83.9% | 100.0% | 100.0% | 0.366 m | 0.061 m | 2.28 m |
-| **Shinjuku** | 10,476 | 49.8% | 0.114 m | 81.7% | 90.7% | 93.9% | 1.967 m | 0.168 m | 11.88 m |
+### Raw antenna vs reference
 
-### Batch (GNC-GM)
+| Sequence | Mode | GT epochs | FIX (%) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Odaiba | seq | 6,206/6,206 | 50.97 | 0.791 | 0.722 | 3.06 | 99.84 | 0.721 | 5.68 |
+| HK-Medium | seq | 786/786 | 4.58 | 3.501 | 1.414 | 4.96 | 81.93 | 0.620 | 20.59 |
 
-| Sequence | Epochs | FIX Rate | ALL median | ALL `<0.5 m` | ALL `<3 m` | ALL `<5 m` | ALL 3D RMS | FIX 3D RMS | ALL Max |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Odaiba** | 6,205 | 73.6% | 0.050 m | 82.8% | 100.0% | 100.0% | 0.561 m | 0.238 m | 1.68 m |
-| **Shinjuku** | 10,475 | 76.5% | 0.085 m | 85.4% | 94.6% | 100.0% | 1.127 m | 0.359 m | 4.82 m |
+### Tokyo datum-aligned diagnostic
 
-## Hong Kong (`u-blox F9P splitter`, 1 Hz + SatRef `hksc`, Xsens MTi-10 Datasheet IMU) — Raw Antenna vs GT (Sequential)
+The constant ENU offset is estimated from the FIX epochs of each result;
+the aligned error is not absolute positioning accuracy.
 
-| Sequence | Epochs | FIX Rate | ALL 3D RMS | ALL median | `<3 m` | ALL Max | Notes |
-|---|---:|---:|---:|---:|---:|---:|---|
-| **HK-Medium (TST)** | 786 | 2.2% | 4.025 m | 1.666 m | 78.5% | 26.80 m | 1 Hz + extended `SKIP(ns=0)` blockage |
-| **HK-Deep (Whampoa)** | 1,535 | 26.1% | 1.112 m | 0.873 m | 100.0% | 2.34 m | Includes ~0.6 m GT-to-antenna offset |
-| **HK-Harsh (Mongkok)** | 2,312 | 4.1% | 5.765 m | 3.050 m | 49.1% | 24.60 m | GT-matched segment (2,312 / 3,350 ep) |
-| **HK-Tunnel (CHTunnel)** | 288 | 28.1% | 964.9 m | 8.389 m | 38.5% | 2548.5 m | Includes full underwater tunnel outage |
+| Sequence | Mode | Fitted ENU offset (m) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Odaiba | seq | (-0.709, -0.009, -0.058) | 0.435 | 0.069 | 84.50 | 99.84 | 0.058 | 5.43 |
+| Shinjuku | seq | (-0.722, -0.036, -0.069) | 2.703 | 0.125 | 78.77 | 87.10 | 1.762 | 11.97 |
