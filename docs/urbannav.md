@@ -35,19 +35,25 @@ Use the Xsens-to-antenna FLU lever arm (-0.560, 0, -0.210) m
 ([UrbanNav #34](https://github.com/IPNL-POLYU/UrbanNavDataset/issues/34#issuecomment-1367958518)).
 The Medium reference is exported at the shared antenna L1 phase center
 ([UrbanNav #95](https://github.com/IPNL-POLYU/UrbanNavDataset/issues/95#issuecomment-6394701200));
-we assume the same reference-point convention for Deep and Harsh.
+we assume the same reference-point convention for Deep and Harsh. The
+shared RF antenna can induce correlated GNSS errors in the estimate and reference.
 
 ## Current results
 
-GTSAM 4.3.2.dev202701011654, ambiguity resolution enabled.
-Remaining reruns are in progress.
+GTSAM 4.3.2.dev202701011654, cssrlib-numba pinned by the project,
+ambiguity resolution enabled. Batch results used SciPy 2.0.0rc1.
 
 ### Raw antenna vs reference
 
 | Sequence | Mode | GT epochs | FIX (%) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Odaiba | seq | 6,206/6,206 | 50.97 | 0.791 | 0.722 | 3.06 | 99.84 | 0.721 | 5.68 |
+| Odaiba | batch | 6,206/6,206 | 63.55 | 0.892 | 0.720 | 0.13 | 100.00 | 0.722 | 1.72 |
+| Shinjuku | seq | 10,476/10,476 | 50.30 | 2.688 | 0.761 | 2.50 | 87.16 | 1.773 | 11.95 |
+| Shinjuku | batch | 10,476/10,476 | 65.71 | 1.358 | 0.743 | 2.88 | 94.02 | 0.772 | 5.29 |
 | HK-Medium | seq | 786/786 | 4.58 | 3.501 | 1.414 | 4.96 | 81.93 | 0.620 | 20.59 |
+| HK-Deep | seq | 1,535/1,535 | 27.82 | 1.162 | 0.846 | 1.37 | 99.02 | 0.740 | 3.21 |
+| HK-Harsh | seq | 2,312/3,350 | 7.40 | 5.893 | 3.052 | 0.09 | 49.26 | 1.710 | 25.02 |
 
 ### Tokyo datum-aligned diagnostic
 
@@ -57,4 +63,6 @@ the aligned error is not absolute positioning accuracy.
 | Sequence | Mode | Fitted ENU offset (m) | RMS (m) | Median (m) | <0.5 m (%) | <3 m (%) | FIX RMS (m) | Max (m) |
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | Odaiba | seq | (-0.709, -0.009, -0.058) | 0.435 | 0.069 | 84.50 | 99.84 | 0.058 | 5.43 |
+| Odaiba | batch | (-0.710, -0.011, -0.066) | 0.414 | 0.050 | 80.24 | 100.00 | 0.060 | 1.20 |
 | Shinjuku | seq | (-0.722, -0.036, -0.069) | 2.703 | 0.125 | 78.77 | 87.10 | 1.762 | 11.97 |
+| Shinjuku | batch | (-0.727, -0.033, -0.073) | 1.111 | 0.086 | 84.61 | 94.85 | 0.179 | 5.10 |
