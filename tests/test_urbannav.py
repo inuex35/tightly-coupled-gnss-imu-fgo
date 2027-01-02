@@ -66,7 +66,7 @@ def test_urbannav_f9p_doppler_default_and_override(monkeypatch, tmp_path):
         assert env["DOP_SIGMA0"] == (value or "0.05")
 
 
-def test_hk_uses_published_imu_noise(monkeypatch, tmp_path):
+def test_hk_converts_imu_sample_noise_to_density(monkeypatch, tmp_path):
     urban = load_example("run_urbannav")
     data = tmp_path / "data"
     hk = data / "HK-Medium"
@@ -83,8 +83,8 @@ def test_hk_uses_published_imu_noise(monkeypatch, tmp_path):
     assert lever == "-0.56,0,-0.21"
     assert dt_fill == "none"
     assert {k: float(v) for k, v in cfg.items()} == {
-        "ACC_NOISE": 1.1197412605492375e-02,
-        "GYRO_NOISE": 1.0270904839480961e-02,
-        "ACC_BIAS_RW": 1.1751767903346351e-04,
-        "GYRO_BIAS_RW": 9.1355383994881894e-05,
+        "ACC_NOISE": 1.1197412605492375e-02 / np.sqrt(400.0),
+        "GYRO_NOISE": 1.0270904839480961e-02 / np.sqrt(400.0),
+        "ACC_BIAS_RW": 4.65e-6,
+        "GYRO_BIAS_RW": 8.73e-5,
     }

@@ -43,7 +43,16 @@ The F9P nominal Doppler scale is 0.05 m/s from its
 (50% at 30 m/s), not a measured per-satellite Doppler standard deviation.
 Hong Kong uses the dataset's published average-axis
 [Xsens IMU parameters](https://github.com/IPNL-POLYU/UrbanNavDataset/blob/master/UrbanNav-HK-Medium-Urban-1/xsens_imu_param.yaml)
-(identical for Medium, Deep and Harsh), derived from Allan variance analysis.
+(identical for Medium, Deep and Harsh). The YAML format matches legacy
+[imu_utils](https://github.com/gaowenliang/imu_utils), whose white-noise
+export scales the one-second Allan deviation by the square root of sample
+rate. We interpret the reported noise as sample noise and divide by
+sqrt(400) for GTSAM's continuous-time density. One-second gyroscope Allan
+deviations from stationary UrbanNav segments support this interpretation.
+The legacy `w` fields represent bias instability rather than random-walk
+density ([unit discussion](https://github.com/gaowenliang/imu_utils/issues/36));
+the exact calibration tool version is not stated, so bias random-walk
+values remain the previous Xsens-based approximations.
 Tokyo's TAG264 noise parameters could not be verified; it uses the estimator's
 TAG300-based approximations. The Tokyo lever arm is also unknown and assumed zero.
 Other estimator parameters (including code/phase noise, QC, NHC and AR)
@@ -62,9 +71,9 @@ ambiguity resolution enabled. Batch results used SciPy 2.0.0rc1.
 | Odaiba | batch | 6,206/6,206 | 63.49 | 1.033 | 0.720 | 0.16 | 100.00 | 0.722 | 2.29 |
 | Shinjuku | seq | 10,476/10,476 | 50.32 | 2.789 | 0.760 | 1.92 | 86.94 | 1.776 | 12.58 |
 | Shinjuku | batch | 10,476/10,476 | 65.71 | 1.444 | 0.743 | 2.97 | 93.86 | 0.772 | 5.87 |
-| HK-Medium | seq | 786/786 | 4.58 | 3.540 | 1.457 | 3.31 | 81.81 | 0.619 | 18.94 |
-| HK-Deep | seq | 1,535/1,535 | 27.56 | 1.196 | 0.742 | 4.04 | 99.41 | 0.736 | 5.33 |
-| HK-Harsh | seq | 2,312/3,350 | 7.48 | 7.532 | 3.549 | 0.82 | 43.99 | 1.703 | 26.91 |
+| HK-Medium | seq | 786/786 | 4.58 | 3.299 | 1.600 | 2.93 | 77.35 | 0.621 | 15.37 |
+| HK-Deep | seq | 1,535/1,535 | 27.82 | 1.724 | 0.745 | 3.91 | 91.01 | 0.741 | 6.08 |
+| HK-Harsh | seq | 2,312/3,350 | 7.31 | 4.380 | 3.078 | 0.13 | 46.37 | 1.726 | 14.70 |
 
 ### Tokyo datum-aligned diagnostic
 

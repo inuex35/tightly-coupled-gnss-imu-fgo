@@ -115,13 +115,14 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
             imu_rows.append((tow, wk, ay, -ax, az, np.rad2deg(gy), np.rad2deg(-gx), np.rad2deg(gz)))
     imu_csv = work / "imu_flu.csv"
     np.savetxt(imu_csv, imu_rows, delimiter=",", header=_IMU_HDR, comments="")
-    # Published average-axis values, identical for Medium, Deep and Harsh
-    # (UrbanNav xsens_imu_param.yaml).
+    # Legacy imu_utils-format calibration: n is sample noise, w is bias
+    # instability (not bias diffusion). Convert n at 400 Hz to density;
+    # retain the previous approximate Xsens bias random-walk parameters.
     imu_cfg = {
-        "ACC_NOISE": "1.1197412605492375e-02",
-        "GYRO_NOISE": "1.0270904839480961e-02",
-        "ACC_BIAS_RW": "1.1751767903346351e-04",
-        "GYRO_BIAS_RW": "9.1355383994881894e-05",
+        "ACC_NOISE": str(1.1197412605492375e-02 / np.sqrt(400.0)),
+        "GYRO_NOISE": str(1.0270904839480961e-02 / np.sqrt(400.0)),
+        "ACC_BIAS_RW": "4.65e-6",
+        "GYRO_BIAS_RW": "8.73e-5",
     }
     # Rear shared F9P antenna: Xsens->antenna RFU (0, -0.56, -0.21) m
     # (UrbanNav issue #34), converted to FLU.
