@@ -63,7 +63,8 @@ def _prepare_tokyo(name: str, data_root: Path, work: Path):
     # UrbanNav Tokyo has no published IMU->antenna lever arm (reference.csv is
     # aligned to the antenna up to a fixed ~0.72 m East base/datum offset).
     lever = "0,0,0"
-    # Tamagawa TAG264 (50 Hz) shares the tactical MEMS family in utils.py defaults
+    # TAG264 (50 Hz): published noise densities are unavailable; retain the
+    # estimator's TAG300-based IMU defaults as an approximate profile.
     return rov, base, src / "base.nav", imu_csv, ref_csv, lever, "0.2", {}
 
 
@@ -114,12 +115,14 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
             imu_rows.append((tow, wk, ay, -ax, az, np.rad2deg(gy), np.rad2deg(-gx), np.rad2deg(gz)))
     imu_csv = work / "imu_flu.csv"
     np.savetxt(imu_csv, imu_rows, delimiter=",", header=_IMU_HDR, comments="")
-    # Xsens MTi-10 datasheet + vehicle vibration PSD (matching utils.py formulas):
-    #   acc_n = hypot(60 ug/sqrt(Hz) = 5.88e-4, vib 2.83e-3) = 2.89e-3 m/s^2/sqrt(Hz)
-    #   gyr_n = hypot(0.03 deg/s/sqrt(Hz) = 5.24e-4, vib 4.01e-3) = 4.04e-3 rad/s/sqrt(Hz)
-    #   acc_w = 15 ug / sqrt(1000 s) = 1.47e-4 / 31.62 = 4.65e-6 m/s^2/sqrt(s)
-    #   gyr_w = 18 deg/hr = 8.73e-5 rad/s (kept un-divided for thermal drift, as in utils.py)
-    imu_cfg = {"ACC_NOISE": "2.89e-3", "GYRO_NOISE": "4.04e-3", "ACC_BIAS_RW": "4.65e-6", "GYRO_BIAS_RW": "8.73e-5"}
+    # Published average-axis values, identical for Medium, Deep and Harsh
+    # (UrbanNav xsens_imu_param.yaml).
+    imu_cfg = {
+        "ACC_NOISE": "1.1197412605492375e-02",
+        "GYRO_NOISE": "1.0270904839480961e-02",
+        "ACC_BIAS_RW": "1.1751767903346351e-04",
+        "GYRO_BIAS_RW": "9.1355383994881894e-05",
+    }
     # Rear shared F9P antenna: Xsens->antenna RFU (0, -0.56, -0.21) m
     # (UrbanNav issue #34), converted to FLU.
     return rov, base, satref / nav_name, imu_csv, ref_csv, "-0.56,0,-0.21", "none", imu_cfg
@@ -174,6 +177,9 @@ def main():
     out_npz = work / f"{mode}.npz"
     os.environ.setdefault("LEVER_ARM", lever)
     os.environ.setdefault("DT_FILL", dt_fill)
+    # F9P velocity accuracy is 0.05 m/s (50% at 30 m/s); use it as a
+    # nominal raw Doppler scale, not a measured per-satellite standard deviation.
+    os.environ.setdefault("DOP_SIGMA0", "0.05")
     for k, v in imu_cfg.items():
         os.environ.setdefault(k, v)
     os.environ["SAVE_NPZ" if mode == "seq" else "OUT_NPZ"] = str(out_npz)

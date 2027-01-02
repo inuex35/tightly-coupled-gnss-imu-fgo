@@ -46,3 +46,45 @@ def test_urbannav_reports_raw_when_no_fix(tmp_path, capsys):
     assert "Raw antenna vs GT: n=1/2 FIX=0.00%" in output
     assert "RMS=1.0000m" in output
     assert "Aligned diagnostic" not in output
+
+
+def test_urbannav_f9p_doppler_default_and_override(monkeypatch, tmp_path):
+    import sys
+
+    urban = load_example("run_urbannav")
+    monkeypatch.setattr(urban, "_prepare_tokyo", lambda *_: (
+        tmp_path / "rov", tmp_path / "base", tmp_path / "nav",
+        tmp_path / "imu", tmp_path / "ref", "0,0,0", "0.2", {}))
+    monkeypatch.setattr(urban.runpy, "run_path", lambda *a, **kw: None)
+    monkeypatch.setattr(urban, "_print_metrics", lambda *a, **kw: None)
+    for value in (None, "0.07"):
+        env = {} if value is None else {"DOP_SIGMA0": value}
+        monkeypatch.setattr(urban.os, "environ", env)
+        monkeypatch.setattr(sys, "argv", ["run_urbannav.py", "Odaiba", "seq",
+                                        "--work-dir", str(tmp_path)])
+        urban.main()
+        assert env["DOP_SIGMA0"] == (value or "0.05")
+
+
+def test_hk_uses_published_imu_noise(monkeypatch, tmp_path):
+    urban = load_example("run_urbannav")
+    data = tmp_path / "data"
+    hk = data / "HK-Medium"
+    hk.mkdir(parents=True)
+    (hk / "gt.txt").write_text("")
+    (hk / "imu.csv").write_text(
+        "%time,field.angular_velocity.x,field.angular_velocity.y,"
+        "field.angular_velocity.z,field.linear_acceleration.x,"
+        "field.linear_acceleration.y,field.linear_acceleration.z\n"
+        "1621234560000000000,0,0,0,0,0,9.81\n")
+    monkeypatch.setattr(urban, "_fix_rinex_bds_c1i", lambda *_: None)
+    _, _, _, _, _, lever, dt_fill, cfg = urban._prepare_hk(
+        "HK-Medium", data, tmp_path)
+    assert lever == "-0.56,0,-0.21"
+    assert dt_fill == "none"
+    assert {k: float(v) for k, v in cfg.items()} == {
+        "ACC_NOISE": 1.1197412605492375e-02,
+        "GYRO_NOISE": 1.0270904839480961e-02,
+        "ACC_BIAS_RW": 1.1751767903346351e-04,
+        "GYRO_BIAS_RW": 9.1355383994881894e-05,
+    }
