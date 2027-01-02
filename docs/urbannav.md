@@ -119,3 +119,26 @@ the aligned error is not absolute positioning accuracy.
 | Odaiba | batch | (-0.710, -0.011, -0.066) | 0.588 | 0.050 | 77.88 | 100.00 | 0.060 | 1.74 |
 | Shinjuku | seq | (-0.721, -0.036, -0.073) | 1.459 | 0.107 | 81.41 | 90.25 | 0.159 | 9.01 |
 | Shinjuku | batch | (-0.727, -0.033, -0.073) | 1.224 | 0.086 | 84.67 | 94.64 | 0.179 | 5.72 |
+
+## Trajectories and error
+
+Black lines denote ground truth. The left panels show FIX/FLOAT status;
+the middle panels color the GT-matched trajectory by raw 3D error
+(clipped at 3 m for visualization). The right panels show unclipped
+3D error over time, with FIX epochs in green.
+
+### Tokyo — sequential
+
+![UrbanNav Tokyo sequential trajectories and errors](urbannav_tokyo_seq.png)
+
+### Hong Kong — sequential
+
+![UrbanNav Hong Kong sequential trajectories and errors](urbannav_hk_seq.png)
+
+Regenerate the figures from saved NPZ results using the plot extra
+(`pip install -e ".[plot]"`), for example:
+
+```bash
+python examples/plot_urbannav.py Odaiba=results/Odaiba-seq/seq.npz \
+  Shinjuku=results/Shinjuku-seq/seq.npz -o docs/urbannav_tokyo_seq.png
+```
