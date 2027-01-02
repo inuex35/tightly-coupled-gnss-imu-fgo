@@ -1,7 +1,38 @@
-# UrbanNav Verification (Zero-Shot, Default TC Parameters)
+# UrbanNav benchmark
 
-Evaluated with `examples/run_urbannav.py` using default PPC parameters (no UrbanNav-specific tuning).
-Note that UrbanNav Tokyo `reference.csv` has a constant ~0.72 m East base/datum ENU offset relative to the Trimble base RINEX header (identical across Odaiba and Shinjuku), so Tokyo metrics are reported after subtracting the fixed ENU median offset on FIX epochs; Hong Kong `gt.txt` is reported as raw antenna vs GT (includes ~0.6 m GT-to-antenna offset).
+Run with the same estimator defaults as PPC, except for the published-data
+sensor conventions (lever arm, IMU noise, and GNSS epoch interval). Raw
+antenna-vs-reference error is the primary metric. The Tokyo FIX-fitted ENU
+alignment is reported separately as a diagnostic, not absolute accuracy.
+
+## Reproduce
+
+Download GNSS/IMU/reference files from [UrbanNav](https://github.com/IPNL-POLYU/UrbanNavDataset)
+and the 1 Hz HKSC observations and navigation messages from
+[Hong Kong SatRef](https://www.geodetic.gov.hk/en/rinex/ftp_RINEX.htm).
+No LiDAR or camera data is required. For Tokyo, use
+`Tokyo/Tokyo_Data/{Odaiba,Shinjuku}/` under `URBANNAV_DIR`.
+For Hong Kong, use `HK-{Medium,Deep,Harsh,Tunnel}/` with `gnss/*.obs`,
+`imu.csv` (Xsens), `gt.txt`, and `SatRef/` containing the decoded HKSC
+1 Hz observation files (DOY 137 hour 02, 141 hour 06, 138 hours 03–04 and 07)
+and merged RINEX 3 navigation files for those days. See the filenames in
+`examples/run_urbannav.py`.
+
+```bash
+URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py Odaiba seq
+URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py Shinjuku batch
+URBANNAV_DIR=/path/to/UrbanNav python examples/run_urbannav.py HK-Deep seq
+```
+
+Epochs without ground truth within 0.1 s remain in the estimator but are
+excluded from error statistics. Tokyo uses a 0.2 s gap-fill interval;
+Hong Kong retains native 1 Hz observation epochs. AR is enabled by default.
+
+## Historical results (December 2026, pre-v1.2.0)
+
+The original PR measured these results on the older implementation.
+Tokyo numbers use a FIX-fitted ENU offset; Hong Kong numbers are raw.
+The updated benchmark is being rerun against the current implementation.
 
 ## Tokyo (`u-blox F9P`, 5 Hz) — ENU-Datum-Corrected
 

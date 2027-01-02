@@ -1,23 +1,22 @@
-"""Pure Stage-D FIX/FLT decision tests (no heuristic post-gates)."""
-import types
+"""Position and mode transitions for float, BIE and integer solutions."""
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 
 from gnss_fgo.runner import _decide_fix_or_flt
 
 
-def _tc(smode):
-    return types.SimpleNamespace(nav=types.SimpleNamespace(smode=smode))
-
-
-def test_float_mode_passes_through():
+@pytest.mark.parametrize("fixed,offset,tag,mode", [
+    (0, None, "FLT", 5),
+    (0, 0.01, "FLT", 5),
+    (12, 0.01, "FIX", 4),
+])
+def test_solution_mode(fixed, offset, tag, mode):
+    tc = SimpleNamespace(nav=SimpleNamespace(smode=4 if mode == 5 else 5))
     info = {}
-    sol, tag, nb = _decide_fix_or_flt(_tc(smode=5), np.zeros(3), 0, None, info)
-    assert (tag, nb) == ('FLT', 0)
-
-
-def test_clean_fix_accepted():
-    info = {}
-    sol, tag, nb = _decide_fix_or_flt(
-        _tc(smode=4), np.zeros(3), 12, np.array([0.01, 0.0, 0.0]), info)
-    assert (tag, nb) == ('FIX', 12)
-    assert 'lambda_correction' in info
+    candidate = None if offset is None else np.array([offset, 0., 0.])
+    sol, result, count = _decide_fix_or_flt(tc, np.zeros(3), fixed, candidate, info)
+    np.testing.assert_array_equal(sol, [offset or 0., 0., 0.])
+    assert (result, count, tc.nav.smode) == (tag, fixed, mode)
+    assert info == ({"lambda_correction": offset} if fixed else {})

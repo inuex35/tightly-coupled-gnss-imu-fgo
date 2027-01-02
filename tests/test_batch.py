@@ -65,42 +65,41 @@ def _lambda_case():
     return np.array([5.45, 3.10, 2.97]), Q
 
 
-def test_lambda_known_answer():
+def test_lambda_known_answer(monkeypatch):
+    from gnss_fgo import ar
+    monkeypatch.setattr(ar, "_MIN_FIX", 3)
+    monkeypatch.setattr(ar, "_PAR_P0", 0.)
     a, Q = _lambda_case()
-    best, _, s, info = ils.lambda_batch([a], [Q], workers=1)
-    assert list(best[0]) == [5, 3, 4]
-    assert s[0, 1] >= s[0, 0] and info[0] == 0
+    keep, best, ratio = ils._solve_partial_one(a, Q, ratio_min=1.)
+    assert list(keep) == [0, 1, 2]
+    assert list(best) == [5, 3, 4] and ratio >= 1.
 
 
 def test_lambda_parallel_matches_serial():
     rng = np.random.default_rng(1)
-    ahats, Qs = [], []
-    for i in range(300):   # above the pool threshold
-        n = 3 + i % 15
+    probs = []
+    for i in range(300):  # above the pool threshold
+        n = 12 + i % 15
         A = rng.normal(size=(n, n))
-        Qs.append(A @ A.T * 0.05 + np.eye(n) * 0.01)
-        ahats.append(rng.normal(size=n) * 20)
-    b1, _, s1, i1 = ils.lambda_batch(ahats, Qs, workers=1)
-    b2, _, s2, i2 = ils.lambda_batch(ahats, Qs, workers=2)
-    assert np.all(i1 == 0) and np.all(i2 == 0)
-    for x, y in zip(b1, b2):
-        assert list(x) == list(y)
-    np.testing.assert_allclose(s1, s2)
+        Q = A @ A.T * 1e-5 + np.eye(n) * 1e-4
+        probs.append((i, None, rng.integers(-20, 21, n) + rng.normal(size=n) * 0.02, Q))
+    serial = ils._solve_epochs(probs, 1, None)
+    parallel = ils._solve_epochs(probs, 2, None)
+    assert any(keep is not None for keep, _, _ in serial)
+    for x, y in zip(serial, parallel, strict=True):
+        for left, right in zip(x, y, strict=True):
+            np.testing.assert_equal(left, right)
 
 
 def test_validate_fix_counts_unique_sats():
     from gnss_fgo.batch_ar import validate_fix
-    from gnss_fgo.batch_preparation import (
-        ARC_REF, ARC_TGT, EPOCH, N_DD_COLS, SATNO_REF, SATNO_TGT,
-    )
+    from gnss_fgo.batch_preparation import ARC, N_COLS, SAT
 
-    rows = np.zeros((3, N_DD_COLS))
-    for i, st in enumerate([2, 3, 4]):
-        rows[i, EPOCH] = 0
-        rows[i, ARC_REF], rows[i, ARC_TGT] = 10, 11 + i
-        rows[i, SATNO_REF], rows[i, SATNO_TGT] = 1, st
+    rows = np.zeros((4, N_COLS))
+    rows[:, ARC] = [10, 11, 12, 13]
+    rows[:, SAT] = [1, 2, 3, 4]
     accepted = [(10, 11 + i, 0) for i in range(3)]
-    cp_res = np.zeros(3)
+    cp_res = np.zeros(4)
 
     # 3 pairs sharing sat 1 -> 4 unique satellites {1, 2, 3, 4}
     fix4, _, _ = validate_fix(rows, accepted, cp_res, 1, fix_min_pairs=3, fix_min_sats=4)
@@ -118,3 +117,92 @@ def test_batch_config_shares_tc_env(monkeypatch):
     assert np.isclose(cfg.tc.acc_noise, 2.89e-3)
     assert np.isclose(cfg.sig_cp, cfg.tc.err_a)
     assert np.isclose(cfg.sig_pr, cfg.tc.err_a * cfg.tc.err_eratio_pr)
+
+
+def test_seed_ambiguities_from_float_measurement_rows():
+    import gtsam
+    from gnss_fgo import batch_graph as bg, batch_preparation as bp
+
+    rows = np.zeros((2, bp.N_COLS))
+    rows[:, bp.LAM] = 0.25
+    rows[:, bp.ARC] = [7, 8]
+    rows[:, bp.PHASE] = [11, 15]
+    rows[:, bp.CODE] = [10, 13]
+    graph, values = gtsam.NonlinearFactorGraph(), gtsam.Values()
+    bg.add_ambiguities(graph, values, rows, 30.)
+    assert graph.size() == 2
+    assert values.atDouble(bg.N(7)) == 4
+    assert values.atDouble(bg.N(8)) == 8
+
+
+def test_batch_cycles_separate_bands_and_skip_code_only_and_glonass():
+    from cssrlib.gnss import uGNSS
+    from gnss_fgo import batch_preparation as bp
+
+    rows = np.zeros((8, bp.N_COLS))
+    rows[:, bp.SAT] = np.arange(8)
+    rows[:, bp.SYSTEM] = [uGNSS.GPS] * 6 + [uGNSS.GLO] * 2
+    rows[:, bp.FREQ] = [0, 0, 0, 0, 1, 1, 0, 0]
+    rows[:, bp.ARC] = [8, 2, 5, -1, 9, 3, 4, 7]
+    pairs, arcs = ils.group_epochs(rows)[0]
+    assert list(arcs) == [2, 3, 5, 8, 9]
+    assert len(pairs) == 3
+    rows[:, bp.SAT] %= 4
+    skipped, same_arcs = ils.group_epochs(rows)[0]
+    assert not len(skipped)
+    np.testing.assert_array_equal(arcs, same_arcs)
+    assert all(set(pair) <= {8, 2, 5} or set(pair) == {9, 3} for pair in pairs)
+
+
+def test_fix_uses_resolved_component_spread():
+    from gnss_fgo import batch_preparation as bp
+
+    rows = np.zeros((6, bp.N_COLS))
+    rows[:, bp.ARC] = np.arange(6)
+    rows[:, bp.SAT] = np.arange(6)
+    accepted = [(0, i, 0) for i in range(1, 5)]
+    errors = np.array([0., .03, -.03, 0., 0., 100.])
+    fix, rejected, worst = ils.validate_fix(rows, accepted, errors, 1)
+    assert not fix[0] and rejected[0] and np.isclose(worst[0], .06)
+    fix, _, _ = ils.validate_fix(rows, accepted, errors / 2, 1)
+    assert fix[0]
+
+
+def test_batch_fix_propagates_only_on_continuing_arcs():
+    import gtsam
+    from gnss_fgo import batch_preparation as bp
+
+    # Only the first epoch has enough cycles to propose integer constraints.
+    rows = np.zeros((23, bp.N_COLS))
+    rows[:, bp.EPOCH] = np.repeat([0, 1, 2], [13, 5, 5])
+    rows[:, bp.SAT] = np.r_[1:14, 1:6, 1:6]
+    rows[:, bp.ARC] = rows[:, bp.SAT] - 1
+    rows[-1, bp.ARC] = 13  # A slip starts a new arc on the same satellite.
+    values = gtsam.Values()
+    for i in range(14):
+        values.insert(ils.N(i), float(i))
+    accepted, _, passed, _ = ils.resolve(
+        ils.group_epochs(rows), values, {0: np.eye(13) * 1e-4}, workers=1)
+    assert passed == {0}
+    fix, _, _ = ils.validate_fix(rows, accepted, np.zeros(len(rows)), 3)
+    np.testing.assert_array_equal(fix, [True, True, False])
+
+
+def test_cache_version_and_empty_ar(tmp_path):
+    import pytest
+    from gnss_fgo import batch_preparation as bp
+
+    path = tmp_path / "cache.npz"
+    np.savez(path, rows=np.empty((0, 28)))
+    with pytest.raises(ValueError, match="Rebuild"):
+        bp.load(path)
+    np.savez(path, cache_version=2, rows=np.empty((0, bp.N_COLS)))
+    with pytest.raises(ValueError, match="Rebuild"):
+        bp.load(path)
+    data = dict(rows=np.empty((0, bp.N_COLS)), dop=np.empty((0, bp.N_DOP_COLS)),
+                tow=np.arange(2), rb=np.ones(3), pos0=np.zeros(3))
+    bp.save(path, data)
+    loaded = bp.load(path)
+    for key, value in data.items():
+        np.testing.assert_array_equal(loaded[key], value)
+    assert ils.resolve(ils.group_epochs(loaded["rows"]), None, {})[-1]["ratio_pass"] == 0

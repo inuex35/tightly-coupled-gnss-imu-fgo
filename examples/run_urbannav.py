@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Prepare and evaluate UrbanNav (Tokyo Odaiba/Shinjuku & Hong Kong) drives."""
 
+import argparse
 import csv
 import os
 import re
@@ -85,7 +86,7 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
     ref_rows = []
     for ln in lines:
         p = ln.split()
-        if len(p) < 15:
+        if len(p) < 18:
             continue
         week, tow = int(float(p[1])), float(p[2])
         lat = float(p[3]) + np.sign(float(p[3]) or 1) * (float(p[4]) / 60.0 + float(p[5]) / 3600.0)
@@ -122,46 +123,45 @@ def _prepare_hk(name: str, data_root: Path, work: Path):
     return rov, base, satref / nav_name, imu_csv, ref_csv, "0,0.86,0.31", "none", imu_cfg
 
 
-def _print_offset_corrected(npz_path: Path, ref_csv: Path, is_batch: bool, fixed_enu: bool) -> None:
-    d = np.load(npz_path)
-    R_e2n = xyz2enu(ecef2pos(d["base_xyz"]))
-    sol = d["tc_fix"] if is_batch else d["sol_xyz"]
-    valid = ~np.isnan(d["truth_xyz"]).any(axis=1)
-    fix = (d["fix"].astype(bool) if is_batch else (d["smode"] == 4)) & valid
-    err_enu = (sol - d["truth_xyz"]) @ R_e2n.T
-    if fixed_enu:
-        off = np.median(err_enu[fix], axis=0)
-        e3 = np.linalg.norm(err_enu - off, axis=1)
-        label = "ENU-datum-corrected"
-    else:
-        ref = np.loadtxt(ref_csv, delimiter=",", skiprows=1)
-        idx = np.clip(np.searchsorted(ref[:, 0], d["tow"]), 0, len(ref) - 1)
-        yaw = np.pi / 2.0 - np.deg2rad(ref[idx, 10])
-        c, s = np.cos(yaw), np.sin(yaw)
-        bx = c * err_enu[:, 0] + s * err_enu[:, 1]
-        by = -s * err_enu[:, 0] + c * err_enu[:, 1]
-        bz = err_enu[:, 2]
-        off = np.array([np.median(bx[fix]), np.median(by[fix]), np.median(bz[fix])])
-        off_enu = np.column_stack([c * off[0] - s * off[1], s * off[0] + c * off[1], np.full_like(c, off[2])])
-        e3 = np.linalg.norm(err_enu - off_enu, axis=1)
-        label = "Lever-corrected"
-    rms = lambda x: float(np.sqrt(np.mean(x ** 2)))
-    print(
-        f"\n{label} ({off.round(3)} m, n={valid.sum()}): "
-        f"ALL RMS={rms(e3[valid]):.3f}m med={np.median(e3[valid]):.3f}m max={e3[valid].max():.2f}m "
-        f"<0.5m={100 * (e3[valid] < 0.5).mean():.1f}% <3m={100 * (e3[valid] < 3.0).mean():.1f}% | "
-        f"FIX({100 * fix.sum() / valid.sum():.1f}%) RMS={rms(e3[fix]):.3f}m med={np.median(e3[fix]):.3f}m"
-    )
+def _print_metrics(npz_path: Path, *, tokyo: bool) -> None:
+    """Report raw errors and a separately labelled Tokyo datum diagnostic."""
+    with np.load(npz_path) as d:
+        R_e2n = xyz2enu(ecef2pos(d["base_xyz"]))
+        err_enu = (d["sol_xyz"] - d["truth_xyz"]) @ R_e2n.T
+        valid = np.isfinite(err_enu).all(axis=1)
+        fix = (d["smode"] == 4) & valid
+    if not valid.any():
+        print("No GT-matched epochs")
+        return
+
+    def report(label, errors):
+        e3 = np.linalg.norm(errors[valid], axis=1)
+        fixed = e3[fix[valid]]
+        fix_rms = np.sqrt(np.mean(fixed ** 2)) if fixed.size else float("nan")
+        print(
+            f"{label}: n={valid.sum()}/{len(valid)} FIX={100*fix.sum()/valid.sum():.2f}% "
+            f"RMS={np.sqrt(np.mean(e3 ** 2)):.4f}m median={np.median(e3):.4f}m "
+            f"<0.5m={100*(e3 < 0.5).mean():.2f}% <3m={100*(e3 < 3).mean():.2f}% "
+            f"FIX RMS={fix_rms:.4f}m max={e3.max():.4f}m"
+        )
+
+    report("Raw antenna vs GT", err_enu)
+    if tokyo and fix.any():
+        offset = np.median(err_enu[fix], axis=0)
+        report(f"Aligned diagnostic (FIX-fitted ENU offset {offset.round(3)} m)",
+               err_enu - offset)
 
 
 def main():
-    if len(sys.argv) < 2:
-        print("Usage: python examples/run_urbannav.py <Odaiba|Shinjuku|HK-Medium|HK-Deep|HK-Harsh|HK-Tunnel> [seq|batch]")
-        sys.exit(1)
-    seq = sys.argv[1]
-    mode = sys.argv[2] if len(sys.argv) > 2 else "seq"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sequence", choices=("Odaiba", "Shinjuku", "HK-Medium",
+                                            "HK-Deep", "HK-Harsh", "HK-Tunnel"))
+    parser.add_argument("mode", choices=("seq", "batch"), nargs="?", default="seq")
+    parser.add_argument("--work-dir", type=Path)
+    args = parser.parse_args()
+    seq, mode = args.sequence, args.mode
     data_root = Path(os.environ.get("URBANNAV_DIR", "data/UrbanNav"))
-    work = Path(f"/tmp/urbannav_{seq.lower()}")
+    work = args.work_dir or Path(f"/tmp/urbannav_{seq.lower()}")
     work.mkdir(parents=True, exist_ok=True)
 
     if seq in ("Odaiba", "Shinjuku"):
@@ -176,10 +176,11 @@ def main():
         os.environ.setdefault(k, v)
     os.environ["SAVE_NPZ" if mode == "seq" else "OUT_NPZ"] = str(out_npz)
 
-    script = "examples/run_imu_gnss_tc.py" if mode == "seq" else "examples/run_batch_tc.py"
-    sys.argv = [script, str(rov), str(base), str(nav), str(imu), str(ref)]
-    runpy.run_path(script, run_name="__main__")
-    _print_offset_corrected(out_npz, ref, is_batch=(mode == "batch"), fixed_enu=(seq in ("Odaiba", "Shinjuku")))
+    script = Path(__file__).with_name("run_imu_gnss_tc.py" if mode == "seq" else "run_batch_tc.py")
+    out_npz.unlink(missing_ok=True)
+    sys.argv = [str(script), str(rov), str(base), str(nav), str(imu), str(ref)]
+    runpy.run_path(str(script), run_name="__main__")
+    _print_metrics(out_npz, tokyo=seq in ("Odaiba", "Shinjuku"))
 
 
 if __name__ == "__main__":

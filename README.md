@@ -4,7 +4,7 @@
 
 **Open-source tightly-coupled GNSS RTK + IMU factor-graph optimization**
 
-*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · ~2.5k LOC Python*
+*carrier-phase RTK · LAMBDA AR · GTSAM · minimal parameters · Python*
 
 Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories in deep urban canyons — **zero per-drive tuning** (just pass `LEVER_ARM`):
 
@@ -16,26 +16,35 @@ Turn raw **RINEX GNSS + 100 Hz IMU** logs into centimeter-accurate trajectories 
 
 ## What's inside
 
-- **RTK**: Double-differenced pseudorange & carrier-phase factors with robust noise
+- **RTK**: Satellite differences for rover-minus-base pseudorange and carrier phase
 - **AR**: LAMBDA + partial integer ambiguity resolution with fix-and-hold
-- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and Doppler velocity
+- **IMU & velocity**: 100 Hz IMU preintegration, vehicle non-holonomic constraint (NHC), and rover Doppler with receiver clock drift removed by differencing
 - **Integrity**: Cycle-slip detection and automatic ambiguity reset
 - **GTSAM**: DD, NHC, and SD Doppler factors upstream ([post](https://gtsam.org/2026/06/10/rtk-gnss-double-difference.html))
 
 ## Results
 
-Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default settings:
+The tables and plots below show the v1.2.0 clock-projection baseline on six
+[PPC-Dataset](https://github.com/taroz/PPC-Dataset) drives, using a lever arm of
+(0.31, 0, 0.55) m in the vehicle frame (forward, left, up).
+
+Errors are 3D distances to ground truth. RMS, median, maximum and the percentage
+below 50 cm include both FIX and FLOAT epochs. FIX RMS uses only FIX epochs.
+Each total pools all 58,706 epochs across the six drives.
+The batch results below predate the shared AR candidate checks described in
+[Architecture](#architecture).
 
 ### Sequential (`examples/run_imu_gnss_tc.py`) — online Fixed-Lag Smoother
 
-| run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
-|-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.45 m | 0.039 m | 0.11 m  | 79.3 % | 91.2 % |  7.19 m |
-| tokyo run2  |  9151 ep  |  0.65 m | 0.031 m | 0.07 m  | 87.1 % | 95.4 % |  6.85 m |
-| tokyo run3  | 15301 ep  |  0.37 m | 0.029 m | 0.07 m  | 91.2 % | 98.1 % |  6.06 m |
-| nagoya run1 |  7651 ep  |  0.58 m | 0.114 m | 0.12 m  | 82.6 % | 93.3 % |  6.57 m |
-| nagoya run2 |  9451 ep  |  1.02 m | 0.215 m | 0.47 m  | 72.0 % | 66.0 % |  3.23 m |
-| nagoya run3 |  5201 ep  |  0.35 m | 0.119 m | 0.15 m  | 73.2 % | 94.4 % |  2.57 m |
+| Drive | Epochs | RMS (m) | Median (m) | FIX RMS (m) | FIX (%) | <50 cm (%) | Max (m) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tokyo run1 | 11,951 | 0.490 | 0.035 | 0.131 | 81.49 | 92.34 | 8.19 |
+| Tokyo run2 | 9,151 | 0.578 | 0.030 | 0.069 | 87.29 | 95.53 | 6.54 |
+| Tokyo run3 | 15,301 | 0.319 | 0.029 | 0.070 | 91.27 | 98.20 | 5.37 |
+| Nagoya run1 | 7,651 | 0.402 | 0.114 | 0.115 | 83.24 | 95.07 | 5.07 |
+| Nagoya run2 | 9,451 | 1.017 | 0.197 | 0.645 | 75.79 | 67.21 | 3.69 |
+| Nagoya run3 | 5,201 | 0.372 | 0.121 | 0.354 | 72.87 | 94.46 | 3.08 |
+| **Total** | 58,706 | 0.572 | 0.054 | 0.279 | 83.49 | 90.86 | 8.19 |
 
 ![tokyo_defaults](docs/tokyo_defaults.png)
 
@@ -43,73 +52,52 @@ Measured on [PPC-Dataset](https://github.com/taroz/PPC-Dataset) with default set
 
 ### Batch (`examples/run_batch_tc.py`) — offline whole-run MAP smoothing (GNC-GM)
 
-| run         | length    | AllRMS  | median  | FixRMS  | fix %  | <50 cm | Max     |
-|-------------|-----------|---------|---------|---------|--------|--------|---------|
-| tokyo run1  | 11951 ep  |  0.16 m | 0.037 m | 0.14 m  | 78.2 % | 96.7 % |  0.75 m |
-| tokyo run2  |  9151 ep  |  0.17 m | 0.031 m | 0.09 m  | 70.3 % | 97.1 % |  1.03 m |
-| tokyo run3  | 15301 ep  |  0.12 m | 0.030 m | 0.06 m  | 75.1 % | 99.2 % |  2.01 m |
-| nagoya run1 |  7651 ep  |  0.39 m | 0.121 m | 0.14 m  | 73.8 % | 96.9 % |  5.52 m |
-| nagoya run2 |  9451 ep  |  0.81 m | 0.196 m | 0.77 m  | 68.6 % | 63.7 % |  2.37 m |
-| nagoya run3 |  5201 ep  |  0.12 m | 0.106 m | 0.11 m  | 68.3 % | 99.3 % |  0.75 m |
+| Drive | Epochs | RMS (m) | Median (m) | FIX RMS (m) | FIX (%) | <50 cm (%) | Max (m) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Tokyo run1 | 11,951 | 0.155 | 0.034 | 0.133 | 73.78 | 96.59 | 0.71 |
+| Tokyo run2 | 9,151 | 0.169 | 0.028 | 0.101 | 72.82 | 98.18 | 1.17 |
+| Tokyo run3 | 15,301 | 0.107 | 0.030 | 0.060 | 71.60 | 99.28 | 1.30 |
+| Nagoya run1 | 7,651 | 0.388 | 0.118 | 0.123 | 56.99 | 97.73 | 5.47 |
+| Nagoya run2 | 9,451 | 0.836 | 0.203 | 0.773 | 63.62 | 63.63 | 2.37 |
+| Nagoya run3 | 5,201 | 0.134 | 0.110 | 0.115 | 59.60 | 99.29 | 0.75 |
+| **Total** | 58,706 | 0.382 | 0.051 | 0.315 | 67.98 | 92.62 | 5.47 |
 
 ![tokyo_batch](docs/tokyo_batch.png)
 
 ![nagoya_batch](docs/nagoya_batch.png)
 
-### UrbanNav ([docs/urbannav.md](docs/urbannav.md)) — zero-shot with default PPC parameters
+### UrbanNav
 
-**Tokyo (`u-blox F9P`, 5 Hz) — ENU-datum-corrected:**
-
-| Sequence | Mode | Epochs | FIX % | median | <0.5 m | 3D RMS | FIX RMS | Max |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| Odaiba | seq | 6,206 | 50.9% | 0.068 m | 83.9% | 0.366 m | 0.061 m | 2.28 m |
-| Odaiba | batch | 6,205 | 73.6% | 0.050 m | 82.8% | 0.561 m | 0.238 m | 1.68 m |
-| Shinjuku | seq | 10,476 | 49.8% | 0.114 m | 81.7% | 1.967 m | 0.168 m | 11.88 m |
-| Shinjuku | batch | 10,475 | 76.5% | 0.085 m | 85.4% | 1.127 m | 0.359 m | 4.82 m |
-
-**Hong Kong (`u-blox F9P` + Xsens MTi-10 IMU) — Sequential, antenna-vs-GT:**
-
-| Sequence | Epochs | FIX % | median | <3 m | 3D RMS | Max |
-|---|---:|---:|---:|---:|---:|---:|
-| HK-Medium (TST) | 786 | 2.2% | 1.666 m | 78.5% | 4.025 m | 26.80 m |
-| HK-Deep (Whampoa) | 1,535 | 26.1% | 0.873 m | 100.0% | 1.112 m | 2.34 m |
-| HK-Harsh (Mongkok) | 2,312 | 4.1% | 3.050 m | 49.1% | 5.765 m | 24.60 m |
-| HK-Tunnel (CHTunnel) | 288 | 28.1% | 8.389 m | 38.5% | 964.9 m | 2548.5 m |
+See [UrbanNav benchmark](docs/urbannav.md) for setup, Tokyo/Hong Kong results,
+and evaluation conventions.
 
 ## Quick start
 
-Linux x86_64, Python 3.12 (with [pixi](https://pixi.sh)):
+Requires GTSAM's Pose3 NHC API (tested with `gtsam-develop 4.3.2.dev202612311641`).
+
+On Ubuntu (Python 3.12):
 
 ```bash
-pixi install
-pixi run install-py
+sudo apt-get install -y build-essential libeigen3-dev
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install --pre --upgrade gtsam-develop
+python -c 'import gtsam; assert hasattr(gtsam.NhcFactor, "body_P_vehicle"), "Update GTSAM for Pose3 NHC support"'
+uv pip install -e .
 ```
 
-Or with `uv` (requires `g++`, `cmake`, and `libboost-dev`):
-
-```bash
-uv venv && source .venv/bin/activate
-uv pip install gtsam-develop scikit-build-core ninja
-uv pip install --no-build-isolation -e .
-```
-
-Run from the CLI (`reference.csv` is optional; set `SAVE_NPZ` / `OUT_NPZ` to export trajectories, FIX flags, and residuals, and plot with `examples/plot_defaults.py`):
+Run sequential or batch processing:
 
 ```bash
 LEVER_ARM=0.31,0,0.55 python examples/run_imu_gnss_tc.py rover.obs base.obs base.nav imu.csv reference.csv
-LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py    rover.obs base.obs base.nav imu.csv reference.csv
-```
-
-Or call the batch pipeline from Python:
-
-```python
-from gnss_fgo.batch import load_imu_csv, prepare, run_batch
-
-meas = prepare("rover.obs", "base.obs", "base.nav")
-res = run_batch(meas, load_imu_csv("imu.csv"))  # res["tc_fix"], res["fix"]
+LEVER_ARM=0.31,0,0.55 python examples/run_batch_tc.py rover.obs base.obs base.nav imu.csv
 ```
 
 ## Architecture
+
+- **GNSS:** Correlated reference-difference RTK and Doppler factors in GTSAM, with signal-specific wavelengths, noise weights, and GLONASS inter-frequency bias estimation.
+- **Optimization:** Sequential fixed-lag smoothing (iSAM2) and batch smoothing (GNC-GM), using shared GNSS and NHC factor builders and IMU preintegration.
+- **Ambiguity resolution:** AmbiguityGraph, full and partial MLAMBDA with adaptive FFRT, and fix-and-hold. GLONASS ambiguities remain float.
 
 Flat module layout under `src/gnss_fgo/`:
 
@@ -125,7 +113,12 @@ Flat module layout under `src/gnss_fgo/`:
 
 ## Configuration
 
-Minimal parameter surface — `TcConfig` has only **13** physical/statistical parameters (and `BatchConfig` shares its GNSS/NHC defaults), working out of the box with defaults and overridable via env vars (`ERR_A`, `DOP_SIGMA0`, `ARMODE`, `FLS_LAG`, `BATCH_SOLVER`, `LEVER_ARM`, …).
+Both solvers read GNSS, IMU and NHC settings from `TcConfig`. Override fields with uppercase environment variables.
+
+- `NHC_LEVER` is the offset from the IMU to the rear axle in body coordinates (forward, left, up) in meters. It defaults to `0,0,0`. Use `LEVER_ARM` for the GNSS antenna offset.
+- Both solvers use GTSAM's native `NhcFactor` with a `Pose3` vehicle frame. The prior centers the frame at zero rotation and `NHC_LEVER`. Roll and translation have tight but finite standard deviations (0.0001 rad and 0.0001 m per axis). Pitch and yaw have wider priors (0.03 rad sequential, 0.1 rad batch).
+- Sequential processing links successive frames with a `BetweenFactorPose3` random walk. `NHC_CALIB_RW` sets the pitch and yaw standard deviation in rad per step. Roll and translation use 0.000001 rad and 0.000001 m per step. Batch processing shares one frame across the trajectory.
+- Set either `NHC_SIGMA_LAT` or `NHC_SIGMA_VERT` to zero to disable the entire non-holonomic constraint in both solvers.
 
 ## License
 

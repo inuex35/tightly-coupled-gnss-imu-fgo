@@ -6,51 +6,16 @@ import os
 import gtsam
 import numpy as np
 import scipy.sparse as sp
-from cssrlib.core.mlambda import estimILS, ldldecom, mlambda, reduction, sr_boost
 from gtsam.symbol_shorthand import B, N, V, X
 from scipy.linalg import cho_factor, cho_solve
 
-from .ar import ffrt_ratio_threshold
-from .batch_preparation import ARC_REF, ARC_TGT, EPOCH, SATNO_REF, SATNO_TGT
+from cssrlib.gnss import uGNSS
+
+from .ar import ambiguity_graph, cycle_indices, enough_satellites, partial_params
+from .batch_preparation import ARC, EPOCH, SAT, SYSTEM, observation_groups
+from .factors import mount_std_deg
 
 _MIN_PARALLEL = 256     # below this, pool start-up costs more than it saves
-
-
-def _solve_one(a, Q):
-    try:
-        afix, s, _, _ = mlambda(np.asarray(a, float), np.asarray(Q, float), ncands=2)
-    except (np.linalg.LinAlgError, ValueError):
-        n = len(a)
-        return np.zeros(n, int), np.zeros(n, int), np.zeros(2), -1
-    return (np.rint(afix[:, 0]).astype(int), np.rint(afix[:, 1]).astype(int),
-            np.asarray(s[:2], float), 0)
-
-
-def _solve_chunk(chunk):
-    return [_solve_one(a, Q) for a, Q in chunk]
-
-
-def lambda_batch(ahats, Qs, workers=0):
-    """Integer LS for each (ahat, Q).
-
-    Returns (best, second, s, info): best/second integer vectors per problem,
-    s (nprob, 2) squared residuals (ratio = s[:, 1] / s[:, 0]), info 0 = ok.
-    workers: processes to use; 0 = os.cpu_count(), 1 = serial.
-    """
-    probs = list(zip(ahats, Qs))
-    workers = workers or os.cpu_count() or 1
-    if workers <= 1 or len(probs) < _MIN_PARALLEL:
-        out = _solve_chunk(probs)
-    else:
-        size = -(-len(probs) // (4 * workers))
-        chunks = [probs[i:i + size] for i in range(0, len(probs), size)]
-        with ProcessPoolExecutor(max_workers=workers) as ex:
-            out = [r for part in ex.map(_solve_chunk, chunks) for r in part]
-    best = [o[0] for o in out]
-    second = [o[1] for o in out]
-    s = np.array([o[2] for o in out], dtype=float).reshape(-1, 2)
-    info = np.array([o[3] for o in out], dtype=np.int32)
-    return best, second, s, info
 
 
 # ── Selected inversion (Takahashi) along the time chain ───────────────
@@ -77,73 +42,47 @@ def selected_inverse(H, ent, eli, n_ep, epoch_cols):
     by_ent = np.argsort(ent, kind="stable")
     enter_at = np.split(by_ent, np.searchsorted(ent[by_ent], np.arange(1, n_ep)))
 
-    front, pos, F = [], {}, np.zeros((0, 0))
+    # Map global columns to local indices in the current front, in both sweeps.
+    # An out-of-bounds index catches references outside a column lifetime.
+    pos = np.full(len(ent), len(ent), dtype=np.intp)
+    front = np.empty(0, dtype=np.intp)
+    F = np.zeros((0, 0))
     steps = []
-    for k in range(n_ep):
-        new = enter_at[k]
+    for k, new in enumerate(enter_at):
         if len(new):
-            m0 = len(front)
-            front.extend(new.tolist())
-            for q, c in enumerate(new.tolist()):
-                pos[c] = m0 + q
-            G = np.zeros((len(front), len(front)))
-            G[:m0, :m0] = F
-            F = G
-        lo, hi = bounds[k], bounds[k + 1]
-        if hi > lo:
-            pi = np.fromiter((pos[c] for c in rows[lo:hi]), np.int64, hi - lo)
-            pj = np.fromiter((pos[c] for c in cols[lo:hi]), np.int64, hi - lo)
-            np.add.at(F, (pi, pj), vals[lo:hi])
-        e_mask = np.array([eli[c] == k for c in front])
-        ei, ri = np.nonzero(e_mask)[0], np.nonzero(~e_mask)[0]
+            front = np.concatenate((front, new))
+            F = np.pad(F, (0, len(new)))
+        pos[front] = np.arange(len(front))
+        block = slice(bounds[k], bounds[k + 1])
+        np.add.at(F, (pos[rows[block]], pos[cols[block]]), vals[block])
+        eliminate = eli[front] == k
+        ei, ri = np.flatnonzero(eliminate), np.flatnonzero(~eliminate)
         Acho = cho_factor(F[np.ix_(ei, ei)], lower=True)
         B = F[np.ix_(ri, ei)]
-        E_cols, R_cols = [front[q] for q in ei], [front[q] for q in ri]
-        steps.append((E_cols, R_cols, Acho, B))
-        F = F[np.ix_(ri, ri)] - B @ cho_solve(Acho, B.T)
-        front = list(R_cols)
-        pos = {c: q for q, c in enumerate(front)}
+        W = cho_solve(Acho, B.T)
+        eliminated, front = front[ei], front[ri]
+        pos[eliminated] = len(ent)
+        steps.append((eliminated, front, Acho, W))
+        F = F[np.ix_(ri, ri)] - B @ W
 
-    out, sig_cols, Sig = {}, [], np.zeros((0, 0))
+    out, Sig = {}, np.zeros((0, 0))
     for k in range(n_ep - 1, -1, -1):
-        E_cols, R_cols, Acho, B = steps[k]
-        if R_cols:
-            spos = {c: q for q, c in enumerate(sig_cols)}
-            idx = np.array([spos[c] for c in R_cols])
+        E_cols, R_cols, Acho, W = steps[k]
+        S_EE = cho_solve(Acho, np.eye(len(E_cols)))
+        if len(R_cols):
+            idx = pos[R_cols]
             S_RR = Sig[np.ix_(idx, idx)]
-            W = cho_solve(Acho, B.T)
             S_ER = -W @ S_RR
-            S_EE = cho_solve(Acho, np.eye(len(E_cols))) - S_ER @ W.T
+            S_EE -= S_ER @ W.T
             Sig = np.block([[S_EE, S_ER], [S_ER.T, S_RR]])
         else:
-            Sig = cho_solve(Acho, np.eye(len(E_cols)))
-        sig_cols = E_cols + R_cols
+            Sig = S_EE
+        pos[np.concatenate((E_cols, R_cols))] = np.arange(len(Sig))
         if k in epoch_cols:
-            spos = {c: q for q, c in enumerate(sig_cols)}
-            idx = np.array([spos[c] for c in epoch_cols[k]])
+            idx = pos[np.asarray(epoch_cols[k], dtype=np.intp)]
             out[k] = Sig[np.ix_(idx, idx)]
+        pos[enter_at[k]] = len(ent)
     return out
-
-
-def chain_columns(col, dims, n_ep, arc_first, arc_last, glo_span=None):
-    """ent / eli per column for keys x/v/b(k), n(a), l(a), and global symbols."""
-    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
-    ent = np.zeros(n, dtype=np.int64)
-    eli = np.zeros(n, dtype=np.int64)
-    glo_span = glo_span or {}
-    for key, c0 in col.items():
-        sym = gtsam.Symbol(key)
-        ch, idx = chr(sym.chr()), sym.index()
-        d = dims[ch]
-        if ch == "n":
-            ent[c0], eli[c0] = arc_first.get(idx, 0), arc_last.get(idx, 0)
-        elif ch == "l":
-            ent[c0], eli[c0] = glo_span.get(c0, (0, n_ep - 1))
-        elif ch in "xvb":
-            ent[c0:c0 + d], eli[c0:c0 + d] = max(idx - 1, 0), idx
-        else:
-            ent[c0:c0 + d], eli[c0:c0 + d] = 0, n_ep - 1
-    return ent, eli
 
 
 # ── ArcUnion & per-epoch LAMBDA ───────────────────────────────────────
@@ -180,58 +119,62 @@ class ArcUnion:
 
 
 def group_epochs(rows):
-    """{k: (pairs, arcs)} from epoch-sorted DD rows."""
-    ep = rows[:, EPOCH].astype(int)
-    if np.any(np.diff(ep) < 0):
-        raise ValueError("DD rows must be sorted by epoch")
-    ks, start = np.unique(ep, return_index=True)
+    """Build independent integer differences from the same cycle basis as sequential AR."""
+    epochs, satellites = {}, {}
+    for band in observation_groups(rows):
+        if band[0, SYSTEM] == uGNSS.GLO:
+            continue
+        phase = band[band[:, ARC] >= 0]
+        arcs = phase[:, ARC].astype(int)
+        if len(arcs) >= 2:
+            k = int(band[0, EPOCH])
+            satellites.setdefault(k, set()).update(phase[:, SAT])
+            epochs.setdefault(k, []).append([N(int(a)) for a in arcs])
     out = {}
-    for k, r in zip(ks, np.split(rows[:, [ARC_REF, ARC_TGT]].astype(int), start[1:])):
-        pairs = np.unique(r, axis=0)
-        out[int(k)] = (pairs, np.unique(pairs))
+    for k, bands in epochs.items():
+        graph = ambiguity_graph(bands)
+        arcs = np.array([gtsam.Symbol(edge.key).index() for edge in graph.edges()], dtype=int)
+        neg, pos = cycle_indices(graph.cycleBasis())
+        # Keep the arc lifetimes for selected inversion even if AR is ineligible.
+        pairs = np.column_stack((arcs[neg], arcs[pos]))
+        out[k] = (pairs if enough_satellites(satellites[k]) else pairs[:0], np.sort(arcs))
     return out
 
 
-def _glo_arc_spans(H, col, dims):
-    """Derive exact (first_epoch, last_epoch) for each GLONASS 'l' column from H."""
-    n = max(c0 + dims[chr(gtsam.Symbol(key).chr())] for key, c0 in col.items())
-    col_ep = np.full(n, -1, dtype=np.int64)
-    glo_cols = set()
-    for key, c0 in col.items():
-        sym = gtsam.Symbol(key)
-        ch, idx = chr(sym.chr()), sym.index()
-        if ch == "x":
-            col_ep[c0:c0 + dims["x"]] = idx
-        elif ch == "l":
-            glo_cols.add(c0)
-    if not glo_cols:
-        return {}
-    first = np.full(n, np.iinfo(np.int64).max, dtype=np.int64)
-    last = np.full(n, -1, dtype=np.int64)
-    ep_r = col_ep[H.row]
-    ep_c = col_ep[H.col]
-    # H is symmetric: collect X(k) epoch for every (l, X(k)) nonzero
-    m1 = ep_c >= 0
-    if np.any(m1):
-        np.minimum.at(first, H.row[m1], ep_c[m1])
-        np.maximum.at(last, H.row[m1], ep_c[m1])
-    m2 = ep_r >= 0
-    if np.any(m2):
-        np.minimum.at(first, H.col[m2], ep_r[m2])
-        np.maximum.at(last, H.col[m2], ep_r[m2])
-    return {c: (int(first[c]), int(last[c])) if last[c] >= 0 else (0, 0)
-            for c in glo_cols}
-
-
 def _tc_chain_setup(graph, values, groups, n_ep, dims):
+    """Find the first and last epoch of each column in the TC time chain."""
     H, col = information_matrix(graph, values, dims)
-    first, last = {}, {}
+    n = H.shape[0]
+    ent = np.zeros(n, dtype=np.int64)
+    eli = np.full(n, n_ep - 1, dtype=np.int64)  # global parameters
+    pose_epoch = np.full(n, -1, dtype=np.int64)
+    glo = np.zeros(n, dtype=bool)
+    for key, start in col.items():
+        sym = gtsam.Symbol(key)
+        kind, k = chr(sym.chr()), sym.index()
+        if kind in "xvb":
+            block = slice(start, start + dims[kind])
+            ent[block], eli[block] = max(k - 1, 0), k
+            if kind == "x":
+                pose_epoch[block] = k
+        elif kind == "l":
+            glo[start] = True
+        elif kind == "n":
+            ent[start], eli[start] = n_ep, 0
+
     for k, (_, arcs) in groups.items():
-        for a in arcs:
-            first.setdefault(int(a), k)
-            last[int(a)] = k
-    glo_span = _glo_arc_spans(H, col, dims)
-    ent, eli = chain_columns(col, dims, n_ep, first, last, glo_span=glo_span)
+        for arc in arcs:
+            i = col[N(int(arc))]
+            ent[i], eli[i] = min(ent[i], k), max(eli[i], k)
+
+    if glo.any():
+        # H = A.T @ A is symmetric. Only inspect GLONASS rows against pose columns.
+        mask = glo[H.row] & (pose_epoch[H.col] >= 0)
+        rows, epochs = H.row[mask], pose_epoch[H.col[mask]]
+        ent[glo], eli[glo] = n_ep, 0
+        np.minimum.at(ent, rows, epochs)
+        np.maximum.at(eli, rows, epochs)
+    ent[ent == n_ep] = 0
     return H, col, ent, eli
 
 
@@ -245,37 +188,40 @@ def arc_covariances(graph, values, groups, n_ep, dims):
 def state_stds(graph, values, groups, n_ep, dims, mount_key):
     """Per-epoch marginal STDs for pose, velocity, IMU biases, and mount."""
     H, col, ent, eli = _tc_chain_setup(graph, values, groups, n_ep, dims)
-    m_cols = [col[mount_key] + i for i in range(3)]
     epoch_cols = {
         k: ([col[X(k)] + i for i in range(6)]
             + [col[V(k)] + i for i in range(3)]
-            + [col[B(k)] + i for i in range(6)]
-            + m_cols)
+            + [col[B(k)] + i for i in range(6)])
         for k in range(n_ep)
     }
+    # Request the shared mount's rotation covariance only once.
+    epoch_cols[0].extend(col[mount_key] + i for i in range(3))
     covs = selected_inverse(H, ent, eli, n_ep, epoch_cols)
-    stds = np.array([np.sqrt(np.maximum(np.diag(covs[k]), 0.0)) for k in range(n_ep)])
+    stds = np.sqrt(np.maximum([np.diag(covs[k])[:15] for k in range(n_ep)], 0.0))
+    angles = mount_std_deg(values.atPose3(mount_key), covs[0][-3:, -3:])
     return {
         "pose_rot_std_deg": np.rad2deg(stds[:, 0:3]),
         "pose_pos_std": stds[:, 3:6],
         "vel_std": stds[:, 6:9],
         "bias_acc_std": stds[:, 9:12],
         "bias_gyro_std": stds[:, 12:15],
-        "mount_std_deg": np.rad2deg(stds[:, 15:18]),
+        "mount_std_deg": np.tile(angles, (n_ep, 1)),
     }
 
 
 def dd_problems(groups, values, cov):
     """[(k, pairs, ahat, Qa)]: DD float ambiguities and covariance per epoch."""
+    if not groups:
+        return []
     narc = max(int(arcs[-1]) for _, arcs in groups.values()) + 1
     sd_all = np.array([values.atDouble(N(a)) if values.exists(N(a)) else np.nan
                        for a in range(narc)])
+    min_fixed = partial_params().minFixed
     probs = []
     for k, (pairs, arcs) in groups.items():
-        if len(pairs) < 4:
+        if len(pairs) < min_fixed:
             continue
-        ir = np.searchsorted(arcs, pairs[:, 0])
-        it = np.searchsorted(arcs, pairs[:, 1])
+        ir, it = np.searchsorted(arcs, pairs.T)
         Q = cov[k]
         sd = sd_all[arcs]
         Qa = Q[np.ix_(it, it)] - Q[np.ix_(it, ir)] - Q[np.ix_(ir, it)] + Q[np.ix_(ir, ir)]
@@ -283,90 +229,57 @@ def dd_problems(groups, values, cov):
     return probs
 
 
-def _solve_partial_one(a, Q, min_pairs=4, skip_full=False, par_p0=0.995, max_trials=8):
-    """Full LAMBDA, falling back to Z-space Partial AR (bootstrapped SR + FFRT)."""
-    n = len(a)
-    if n < min_pairs:
-        return None, None, 0.0
-    if not skip_full:
-        best, _, s, info = _solve_one(a, Q)
-        if info == 0:
-            ratio = float(s[1] / max(s[0], 1e-12))
-            if ratio >= ffrt_ratio_threshold(n):
-                return np.arange(n), best, ratio
-    if n <= min_pairs:
-        return None, None, 0.0
+def _solve_partial_one(a, Q, ratio_min=None):
+    """Mirror AmbiguityGraph.resolvePartial on the selected cycle covariance."""
+    params = partial_params(ratio_min)
+    threshold_fn = params.ratioThresholdFn
     try:
-        L, d = ldldecom(np.asarray(Q, float))
-        L, d, Z = reduction(L, d)
-        iZt = np.round(np.linalg.inv(Z.T))
-    except (np.linalg.LinAlgError, ValueError):
-        return None, None, 0.0
-    z = Z.T @ np.asarray(a, float)
-    kmax = n - min_pairs
-    k = 1
-    while k < kmax and sr_boost(d[k:]) < par_p0:
-        k += 1
-    if sr_boost(d[k:]) < par_p0:
-        return None, None, 0.0
-    for _ in range(max_trials):
-        if k > kmax:
-            return None, None, 0.0
-        keep = np.flatnonzero(np.all(iZt[:, :k] == 0.0, axis=1))
-        if len(keep) < min_pairs:
-            return None, None, 0.0
-        try:
-            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
-        except (np.linalg.LinAlgError, ValueError):
-            return None, None, 0.0
-        s0, s1 = float(sq[0]), float(sq[1])
-        ratio = float(s1 / max(s0, 1e-12))
-        if ratio >= ffrt_ratio_threshold(n - k):
-            best_keep = np.rint(iZt[keep, k:] @ zpar[:, 0]).astype(int)
-            return keep, best_keep, ratio
-        k += max(1, (kmax - k) // 4)
+        lat = gtsam.Lattice.FromCovariance(Q, params.reduction)
+        # u = W.T z. GTSAM rounds the integer inverse before transforming u.
+        z_to_cycles = np.rint(lat.unimodularTransform()).T
+        z = np.rint(np.linalg.inv(z_to_cycles)) @ a
+        for k in range(len(a) - params.minFixed + 1):
+            ps = lat.bootstrappedSuccessRate(k)
+            if ps < params.minSuccessRate:
+                continue
+            threshold = threshold_fn(len(a) - k, ps) if threshold_fn else params.ratioThreshold
+            result = lat.reducedSuffix(k).kClosestIntegers(z[k:], 2)
+            first, second = result.squaredDistances[:2]
+            if not (second > first and second >= threshold * first):
+                continue
+            # Only original differences independent of every unfixed Z can
+            # become between-arc constraints in the whole-run graph.
+            keep = np.flatnonzero(np.all(z_to_cycles[:, :k] == 0, axis=1))
+            integers = np.rint(z_to_cycles[keep, k:] @ result.coordinates[0]).astype(int)
+            return keep, integers, float(second / first) if first else np.inf
+    except (np.linalg.LinAlgError, ValueError, RuntimeError):
+        pass
     return None, None, 0.0
 
 
-def _solve_partial_chunk(chunk):
-    return [_solve_partial_one(*item) for item in chunk]
+def _solve_epochs(probs, workers, ratio_min):
+    """Keep epoch order in both the serial and process-pool paths."""
+    workers = workers or os.cpu_count() or 1
+    tasks = [(a, Q, ratio_min) for _, _, a, Q in probs]
+    if workers <= 1 or len(tasks) < _MIN_PARALLEL:
+        return [_solve_partial_one(*task) for task in tasks]
+    size = -(-len(tasks) // (4 * workers))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_solve_partial_one, *zip(*tasks), chunksize=size))
 
 
-def resolve(groups, values, cov, ratio_min=None, workers=0, min_pairs=4):
+def resolve(groups, values, cov, ratio_min=None, workers=0):
     """Returns (accepted relations [(r, t, n)], sources [(epoch, ratio)], passed, stats)."""
     probs = dd_problems(groups, values, cov)
-    stats = {"problems": len(probs), "new": 0, "same": 0, "conflict": 0}
-    if not probs:
-        return [], [], set(), stats
-    best, _, s, info = lambda_batch([p[2] for p in probs], [p[3] for p in probs], workers)
-    ratio = np.where(info == 0, s[:, 1] / np.maximum(s[:, 0], 1e-12), 0.0)
-
-    cand = []
-    retry = []
-    for i, p in enumerate(probs):
-        nb = len(p[1])
-        thresh = ratio_min if ratio_min is not None else ffrt_ratio_threshold(nb)
-        if ratio[i] >= thresh:
-            cand.append((float(ratio[i]), p[0], p[1], best[i]))
-        elif nb > min_pairs:
-            retry.append((i, p[2], p[3]))
-
-    if retry:
-        tasks = [(a, Q, min_pairs, True) for _, a, Q in retry]
-        w = workers or os.cpu_count() or 1
-        if w <= 1 or len(tasks) < _MIN_PARALLEL:
-            par_out = _solve_partial_chunk(tasks)
-        else:
-            size = max(1, -(-len(tasks) // (4 * w)))
-            chunks = [tasks[j:j + size] for j in range(0, len(tasks), size)]
-            with ProcessPoolExecutor(max_workers=w) as ex:
-                par_out = [r for part in ex.map(_solve_partial_chunk, chunks) for r in part]
-        for (i, _, _), (keep, p_best, p_rat) in zip(retry, par_out):
-            if keep is not None:
-                p = probs[i]
-                cand.append((p_rat, p[0], p[1][keep], p_best))
-
-    cand.sort(key=lambda c: -c[0])
+    stats = {"problems": len(probs), "ratio_pass": 0, "new": 0, "same": 0, "conflict": 0}
+    solutions = _solve_epochs(probs, workers, ratio_min)
+    full, partial = [], []
+    for (k, pairs, _, _), (keep, best, ratio) in zip(probs, solutions, strict=True):
+        if keep is not None and len(keep) >= _FIX_MIN_PAIRS:
+            bucket = full if len(keep) == len(pairs) else partial
+            bucket.append((ratio, k, pairs[keep], best))
+    # Stable sort preserves full fixes ahead of partial fixes at equal ratios.
+    cand = sorted(full + partial, key=lambda c: -c[0])
     uf, accepted, sources, passed = ArcUnion(), [], [], set()
     for rat, k, pairs, ints in cand:
         trial = ArcUnion()
@@ -394,21 +307,32 @@ _FIX_MIN_SATS = 4
 
 def validate_fix(rows, accepted, cp_res, n_ep,
                  fix_res=_FIX_RES, fix_min_pairs=_FIX_MIN_PAIRS, fix_min_sats=_FIX_MIN_SATS):
-    """Per-epoch FIX validation of the fixed solution."""
+    """Count independent resolved differences and bound their residual spread in meters."""
     uf = ArcUnion(accepted)
-    k = rows[:, EPOCH].astype(int)
-    resolved = np.array([uf.resolved(rows[i, ARC_REF], rows[i, ARC_TGT])
-                         for i in range(len(rows))], dtype=bool)
-    n_res = np.bincount(k[resolved], minlength=n_ep)
+    n_res = np.zeros(n_ep, dtype=int)
     worst = np.zeros(n_ep)
-    np.maximum.at(worst, k[resolved], np.abs(np.nan_to_num(cp_res[resolved], nan=np.inf)))
-    # Count unique satellites (both ref and tgt) per epoch in O(n_rows)
     sat_sets = [set() for _ in range(n_ep)]
-    for i in np.flatnonzero(resolved):
-        ep = int(k[i])
-        sat_sets[ep].add(int(rows[i, SATNO_REF]))
-        sat_sets[ep].add(int(rows[i, SATNO_TGT]))
-    sats = np.fromiter((len(s) for s in sat_sets), dtype=int, count=n_ep)
+    phase = rows[rows[:, ARC] >= 0]
+    if len(cp_res) != len(phase):
+        raise ValueError("Phase residual count differs from carrier observation count")
+    offset = 0
+    for band in observation_groups(phase):
+        residuals = cp_res[offset:offset + len(band)]
+        offset += len(band)
+        if band[0, SYSTEM] == uGNSS.GLO:
+            continue
+        k = int(band[0, EPOCH])
+        components = {}
+        for i, arc in enumerate(band[:, ARC]):
+            components.setdefault(uf.find(int(arc))[0], []).append(i)
+        for members in components.values():
+            if len(members) < 2:
+                continue
+            n_res[k] += len(members) - 1
+            sat_sets[k].update(band[members, SAT].astype(int))
+            errors = residuals[members]
+            spread = np.ptp(errors) if np.isfinite(errors).all() else np.inf
+            worst[k] = max(worst[k], spread)
+    sats = np.fromiter(map(len, sat_sets), dtype=int, count=n_ep)
     enough = (n_res >= fix_min_pairs) & (sats >= fix_min_sats)
-    fix = enough & (worst <= fix_res)
-    return fix, enough & ~fix, worst
+    return enough & (worst <= fix_res), enough & (worst > fix_res), worst

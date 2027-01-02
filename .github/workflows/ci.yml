@@ -7,7 +7,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -15,12 +15,11 @@ jobs:
           python-version: '3.12'
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends libboost-dev libeigen3-dev
-          pip install pytest scikit-build-core pybind11 setuptools ninja gtsam-develop
-          pip install --no-build-isolation -e .
+          sudo apt-get update -qq
+          sudo apt-get install -y libeigen3-dev ninja-build
+          pip install --pre --upgrade gtsam-develop
+          pip install pytest pyflakes -e .
       - name: Lint (pyflakes)
-        run: |
-          pip install pyflakes
-          python -m pyflakes src/gnss_fgo/ tests/ examples/
+        run: python -m pyflakes src/gnss_fgo/ tests/ examples/
       - name: Unit tests
         run: pytest tests/ -v -s

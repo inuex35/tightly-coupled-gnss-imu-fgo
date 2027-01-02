@@ -6,14 +6,9 @@ import numpy as np
 
 from . import batch_ar as _ar
 from . import batch_graph as _graph
-from .batch_preparation import load, prepare, save
+from .batch_preparation import N_COLS, load, prepare, save
 from .config import BatchConfig
-from .utils import load_imu_csv as _load_imu_csv
-
-
-def load_imu_csv(path: str):
-    """PPC-Dataset imu.csv -> (tow, acc [m/s^2], gyro [rad/s]); raw axes (FLU)."""
-    return _load_imu_csv(path, as_arrays=True)
+from .utils import load_imu_arrays as load_imu_csv
 
 
 def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
@@ -26,25 +21,26 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     """
     cfg = cfg or BatchConfig()
     rows, tow, rb, pos0 = meas["rows"], meas["tow"], meas["rb"], meas["pos0"]
+    if rows.ndim != 2 or rows.shape[1] != N_COLS:
+        raise ValueError("Expected satellite rows from prepare(), rebuild legacy DD caches")
     n_ep = len(tow)
 
     def solve(graph, init):
         return _graph.solve(graph, init, cfg.solver, cfg.max_iters)
 
-    out = {"tow": tow, "stats": {}}
+    out = {"tow": tow}
     t_all = time.perf_counter()
 
     # --- GNSS-only batch (PR + CP + SD Doppler + WNOA): initial float trajectory.
     t0 = time.perf_counter()
     g_graph, g_init = _graph.build_gnss_graph(
-        rows, meas["dop"], tow, rb, pos0, cfg, pr_rows=meas.get("pr_rows"),
-        glo_cp_rows=meas.get("glo_cp_rows"))
+        rows, meas["dop"], tow, rb, pos0, cfg)
     g_flt, _, g_info = solve(g_graph, g_init)
     out["gnss_fix"] = _graph.gnss_positions(g_flt, n_ep)
     log(f"GNSS-only batch (float): {time.perf_counter() - t0:.1f}s {g_info}")
 
     # --- tightly coupled float: GNC-GM over shared inlier backbone.
-    graph, flt, ecef_T_nav, idx = _graph.solve_tc_gnc_gm(
+    graph, flt, ecef_T_nav, cp_blocks = _graph.solve_tc_gnc_gm(
         meas, imu, out["gnss_fix"], cfg, log=log)
     out["tc_float"] = _graph.antenna_ecef(flt, ecef_T_nav, n_ep, cfg.lever)
 
@@ -63,7 +59,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
     fgraph = _graph.add_fix(graph, acc)
     fix, dt, info = solve(fgraph, flt)
     log(f"TC fix: {dt:.2f}s {info}")
-    _, cp_res, _ = _graph.residuals(fgraph, fix, idx)
+    cp_res = _graph.phase_residuals(fgraph, fix, cp_blocks)
     fix_ok, fix_rej, _ = _ar.validate_fix(rows, acc, cp_res, n_ep)
     out.update(tc_fix=_graph.antenna_ecef(fix, ecef_T_nav, n_ep, cfg.lever),
                fix=fix_ok, fix_rejected=fix_rej, accepted=np.array(acc, np.int64).reshape(-1, 3),
@@ -71,7 +67,7 @@ def run_batch(meas, imu, cfg=None, log=print, compute_stds=False):
                ratio_pass=np.isin(np.arange(n_ep), list(passed)))
     if compute_stds:
         out.update(_ar.state_stds(fgraph, fix, groups, n_ep, _graph.TC_DIMS, _graph.MOUNT))
-    out["mount_deg"] = np.degrees(fix.atRot3(_graph.MOUNT).rpy())
+    out["mount_deg"] = np.degrees(fix.atPose3(_graph.MOUNT).rotation().rpy()[1:])
     out["stats"] = dict(st, fix_rate=float(fix_ok.mean()), seconds=time.perf_counter() - t_all)
     log(f"FIX {100 * fix_ok.mean():.1f}% (rejected by residual {100 * fix_rej.mean():.1f}%), "
         f"total {out['stats']['seconds']:.1f}s")

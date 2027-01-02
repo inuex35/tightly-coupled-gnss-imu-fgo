@@ -1,41 +1,14 @@
-"""Shared helpers (geometry/rotations, IMU, RINEX signal autodetect, env parsing)."""
+"""Shared helpers (geometry/rotations, IMU, RINEX signal autodetect)."""
 
 from __future__ import annotations
 
-import csv
 import math
-import os
 from typing import List, Tuple
 
 import gtsam
 import numpy as np
-from cssrlib.gnss import ecef2pos, sat2prn, uGNSS, uTYP
-
-
-# ── Env parsing ───────────────────────────────────────────────────────
-
-def env_float(name: str, default) -> float:
-    """Float env var with a default."""
-    raw = os.environ.get(name, str(default))
-    try:
-        return float(raw)
-    except ValueError:
-        raise ValueError(f'{name}={raw!r} is not a float') from None
-
-
-def env_int(name: str, default) -> int:
-    """Int env var with a default."""
-    raw = os.environ.get(name, str(default))
-    try:
-        return int(raw)
-    except ValueError:
-        raise ValueError(f'{name}={raw!r} is not an int') from None
-
-
-def env_vector(name: str, default: str) -> np.ndarray:
-    """Comma-separated float env var; one value is broadcast to 3 axes."""
-    v = np.array([float(x) for x in os.environ.get(name, default).split(",")])
-    return np.repeat(v, 3) if v.size == 1 else v
+import cssrlib.rinex as rn
+from cssrlib.gnss import Nav, rSigRnx, ecef2pos, sat2prn, uGNSS, uTYP
 
 
 # ── Geometry & coordinate helpers ─────────────────────────────────────
@@ -70,43 +43,45 @@ def euler_to_R_body2enu(roll: float, pitch: float, heading: float) -> np.ndarray
     return _R_NED2ENU @ R_ned2body.T @ _R_FLU2FRD
 
 
-def load_imu_csv(path: str, as_arrays: bool = False):
-    """Load raw IMU CSV measurements in the body FLU frame.
+def load_imu_arrays(path: str):
+    """Read IMU time, FLU acceleration [m/s²] and angular rate [rad/s]."""
+    m = np.loadtxt(path, delimiter=",", skiprows=1, ndmin=2)
+    return m[:, 0].copy(), m[:, 2:5].copy(), np.deg2rad(m[:, 5:8])
 
-    Returns list of {'tow', 'acc', 'gyro'} dicts by default, or
-    (tow, acc [m/s^2], gyro [rad/s]) numpy arrays when as_arrays=True.
-    """
+
+def load_imu_csv(path: str, as_arrays: bool = False):
+    """Return IMU sample dictionaries by default, or three arrays with as_arrays=True."""
+    tow, acc, gyro = load_imu_arrays(path)
     if as_arrays:
-        m = np.loadtxt(path, delimiter=",", skiprows=1)
-        return m[:, 0], m[:, 2:5], np.deg2rad(m[:, 5:8])
-    data = []
-    with open(path) as f:
-        reader = csv.reader(f)
-        next(reader)  # header
-        for row in reader:
-            acc = np.array([float(row[2]), float(row[3]), float(row[4])])
-            data.append({
-                'tow': float(row[0]),
-                'acc': acc,
-                'gyro': np.array([float(row[5]), float(row[6]), float(row[7])]) * np.pi / 180,
-            })
-    return data
+        return tow, acc, gyro
+    return [{'tow': float(t), 'acc': a, 'gyro': g} for t, a, g in zip(tow, acc, gyro)]
 
 
 # ── Ambiguity / DD-signal helpers ─────────────────────────────────────
 
-def get_wavelengths(obs_sd, sat: int, glo_ch: dict | None = None) -> List[float]:
+def get_wavelengths(obs, sat: int, glo_ch: dict | None = None) -> List[float]:
     """Carrier-phase wavelengths [m] for one satellite, indexed by frequency."""
     sys_i, _ = sat2prn(sat)
-    if sys_i not in obs_sd.sig:
-        return []
-    if uTYP.L not in obs_sd.sig[sys_i]:
-        return []
-    sigs = obs_sd.sig[sys_i][uTYP.L]
+    sigs = obs.sig.get(sys_i, {}).get(uTYP.L, ())
     if sys_i == uGNSS.GLO:
         ch_map = glo_ch or {}
         return [s.wavelength(ch_map.get(sat, 0)) for s in sigs]
     return [s.wavelength() for s in sigs]
+
+
+def matching_signal_column(signal, signals):
+    """Find the corresponding RINEX column, preferring the same tracking code.
+
+    Each observation type has its own compact column list. Match the signal
+    identifier first, then the carrier band (within the same constellation).
+    """
+    for i, other in enumerate(signals):
+        if other.sys == signal.sys and other.sig == signal.sig:
+            return i
+    for i, other in enumerate(signals):
+        if other.sys == signal.sys and int(other.sig) // 100 == int(signal.sig) // 100:
+            return i
+    return None
 
 
 # ── Pipeline helpers ──────────────────────────────────────────────────
@@ -115,34 +90,12 @@ HUBER_K = 1.345  # 95% asymptotic relative efficiency under Gaussian noise
 CAUCHY_K = 2.385  # 95% asymptotic relative efficiency under Gaussian noise (Holland & Welsch 1977)
 
 
-def _robust_noise(sigma: float, k: float, estimator_cls):
-    """Build 1-D Gaussian or GTSAM M-estimator robust noise model."""
-    base = gtsam.noiseModel.Isotropic.Sigma(1, float(sigma))
-    if float(k) <= 0.0:
-        return base
-    return gtsam.noiseModel.Robust.Create(
-        estimator_cls.Create(float(k)), base)
-
-
 def huber_noise(sigma: float, k: float = HUBER_K):
     """Build 1-D Gaussian or GTSAM Huber robust noise model."""
-    return _robust_noise(sigma, k, gtsam.noiseModel.mEstimator.Huber)
-
-
-def cauchy_noise(sigma: float, k: float = CAUCHY_K):
-    """Build 1-D Gaussian or GTSAM Cauchy robust noise model."""
-    return _robust_noise(sigma, k, gtsam.noiseModel.mEstimator.Cauchy)
-
-
-def geman_mcclure_noise(sigma: float, c: float):
-    """Build 1-D Gaussian or GTSAM Geman-McClure robust noise model."""
-    return _robust_noise(sigma, c, gtsam.noiseModel.mEstimator.GemanMcClure)
-
-
-def sorted_amb_items(amb_dict):
-    """Deterministic ``(sat, freq) -> key`` iteration sorted by sat then freq."""
-    return sorted(amb_dict.items(),
-                  key=lambda item: (int(item[0][0]), int(item[0][1])))
+    base = gtsam.noiseModel.Isotropic.Sigma(1, float(sigma))
+    if k <= 0:
+        return base
+    return gtsam.noiseModel.Robust.Create(gtsam.noiseModel.mEstimator.Huber.Create(k), base)
 
 
 # ── IMU preintegration helpers ────────────────────────────────────────
@@ -179,8 +132,7 @@ def make_imu_params(
 ) -> gtsam.PreintegrationCombinedParams:
     """Build PreintegrationCombinedParams for GTSAM CombinedImuFactor."""
     p = gtsam.PreintegrationCombinedParams.MakeSharedU(gravity)
-    p.setBodyPSensor(gtsam.Pose3(gtsam.Rot3(np.eye(3)),
-                                 gtsam.Point3(0.0, 0.0, 0.0)))
+    p.setBodyPSensor(gtsam.Pose3())
     p.setAccelerometerCovariance(np.diag(np.broadcast_to(np.asarray(accel_noise, float), 3) ** 2))
     p.setGyroscopeCovariance(np.diag(np.broadcast_to(np.asarray(gyro_noise, float), 3) ** 2))
     p.setIntegrationCovariance(integ_cov * np.eye(3))
@@ -195,16 +147,19 @@ def as_imu_arrays(imu_data):
         return tuple(np.asarray(a, dtype=np.float64) for a in imu_data)
     if not imu_data:
         return np.empty(0, dtype=np.float64), np.empty((0, 3)), np.empty((0, 3))
-    return (
-        np.array([im['tow'] for im in imu_data], dtype=np.float64),
-        np.array([im['acc'] for im in imu_data], dtype=np.float64),
-        np.array([im['gyro'] for im in imu_data], dtype=np.float64),
-    )
+    return tuple(np.array([im[key] for im in imu_data], dtype=float)
+                 for key in ('tow', 'acc', 'gyro'))
 
 
-def integrate_imu_segment(params, bias, t_imu, acc, gyr, start_idx, end_idx,
+def imu_cut(t_imu, tow):
+    """Exclusive end index for samples through each GNSS epoch, allowing 1 µs."""
+    return np.searchsorted(t_imu, tow + 1e-6, side="right")
+
+
+def integrate_imu_segment(params, bias, imu, start_idx, end_idx,
                           t_prev=None, t_end=None, dt_default=0.01):
     """Integrate IMU array slice ``[start_idx, end_idx)`` into a PIM."""
+    t_imu, acc, gyr = imu
     pim = gtsam.PreintegratedCombinedMeasurements(params, bias)
     if t_prev is not None:
         tcur = float(t_prev)
@@ -222,37 +177,14 @@ def integrate_imu_segment(params, bias, t_imu, acc, gyr, start_idx, end_idx,
     return pim, n, (gyr[start_idx:end_idx].mean(axis=0) if n > 0 else np.zeros(3))
 
 
-def build_imu_preintegration(params, bias, imu_data, imu_idx,
-                             target_tow=None, max_samples=100, dt=0.01):
-    """Integrate IMU samples up to ``target_tow`` or ``max_samples``."""
-    t_imu, acc, gyr = as_imu_arrays(imu_data)
-    if target_tow is not None:
-        end_idx = int(np.searchsorted(t_imu[imu_idx:], target_tow + 1e-6, side="right")) + imu_idx
-    else:
-        end_idx = min(len(t_imu), imu_idx + max_samples)
-    pim, n, gyro_mean = integrate_imu_segment(
-        params, bias, t_imu, acc, gyr, imu_idx, end_idx, dt_default=dt)
-    return pim, n, gyro_mean, end_idx
-
-
-def estimate_stationary_bias(
-    imu_data,
-    n_max: int,
-    n_min: int = 100,
-    g_expected: float = 9.81,
-):
-    """Coarse stationary-IMU bias estimation over the first ``n_max`` samples."""
-    if n_max <= n_min:
+def estimate_stationary_bias(acc, gyro):
+    """Estimate bias from the stationary samples before the first GNSS epoch."""
+    if len(acc) <= 100:
         return np.zeros(3), np.zeros(3)
-    _, acc, gyro = as_imu_arrays(imu_data)
-    acc_mean = np.mean(acc[:n_max], axis=0)
-    gyro_mean = np.mean(gyro[:n_max], axis=0)
+    acc_mean = acc.mean(axis=0)
     g_norm = np.linalg.norm(acc_mean)
-    if g_norm > 1.0:
-        bias_acc = acc_mean - g_expected * acc_mean / g_norm
-    else:
-        bias_acc = np.zeros(3)
-    return bias_acc, gyro_mean
+    bias_acc = acc_mean - 9.81 * acc_mean / g_norm if g_norm > 1.0 else np.zeros(3)
+    return bias_acc, gyro.mean(axis=0)
 
 
 # ── RINEX signal auto-detection ───────────────────────────────────────
@@ -260,72 +192,55 @@ def estimate_stationary_bias(
 _BAND_PRIORITY = (1, 2, 5, 7, 6, 8, 3, 4, 9)
 
 
-def _group_by_band(sigs, typ):
-    """Group rSigRnx values from a sig_map system by their frequency band."""
-    out = {}
-    for s in sigs.values():
-        if s.typ != typ:
-            continue
-        band = int(s.sig) // 100
-        out.setdefault(band, s)
-    return out
+SYSTEMS = (uGNSS.GPS, uGNSS.GAL, uGNSS.QZS, uGNSS.BDS, uGNSS.GLO)
 
 
-def auto_detect_signals(
-    sig_map_rov,
-    sig_map_base,
-    max_freq=2,
-    required=(uTYP.C, uTYP.L, uTYP.S),
-    systems=None,
-    strict_freq=True,
-):
-    """Build rover/base signal lists with matching (sys, typ, band) coverage."""
-    rov_systems = set(sig_map_rov.keys())
-    base_systems = set(sig_map_base.keys())
-    if systems is None:
-        systems = rov_systems & base_systems
+def open_rinex(rover_obs, base_obs, nav_file, sigs_rover=None, sigs_base=None):
+    """Open paired receivers with a shared signal plan and GLONASS channels."""
+    nav_nf = 3
+    dec, decb = rn.rnxdec(), rn.rnxdec()
+    nav = Nav(nf=nav_nf)
+    dec.decode_nav(nav_file, nav)
+    dec.decode_obsh(rover_obs)
+    decb.decode_obsh(base_obs)
+    nav.glo_ch.update(dec.glo_ch)
+    if sigs_rover is not None and sigs_base is not None:
+        sigs = [rSigRnx(s) for s in sigs_rover]
+        sigsb = [rSigRnx(s) for s in sigs_base]
     else:
-        systems = set(systems) & rov_systems & base_systems
+        sigs, sigsb = auto_detect_signals_with_doppler(
+            dec.sig_map, decb.sig_map, max_freq=nav_nf, systems=SYSTEMS)
+    dec.setSignals(sigs)
+    decb.setSignals(sigsb)
+    return dec, decb, nav
 
-    sigs, sigsb = [], []
-    for sys in sorted(systems):
-        rov_by_typ = {t: _group_by_band(sig_map_rov[sys], t) for t in required}
-        base_by_typ = {t: _group_by_band(sig_map_base[sys], t) for t in required}
-        common_bands = set(rov_by_typ[required[0]].keys())
-        for t in required[1:]:
-            common_bands &= rov_by_typ[t].keys()
-        for t in required:
-            common_bands &= base_by_typ[t].keys()
-        if not common_bands:
-            continue
-        if strict_freq and len(common_bands) < max_freq:
-            continue
-        ordered = [b for b in _BAND_PRIORITY if b in common_bands]
-        ordered += sorted(b for b in common_bands if b not in ordered)
-        for band in ordered[:max_freq]:
-            for t in required:
-                sigs.append(rov_by_typ[t][band])
-                sigsb.append(base_by_typ[t][band])
-    return sigs, sigsb
+
+def _signals_by_band(signals):
+    """Keep the first code, phase and SNR signal and the last Doppler per band."""
+    bands = {}
+    for sig in signals.values():
+        group = bands.setdefault(int(sig.sig) // 100, {})
+        if sig.typ == uTYP.D or sig.typ not in group:
+            group[sig.typ] = sig
+    return bands
 
 
 def auto_detect_signals_with_doppler(sig_map_rov, sig_map_base, max_freq=3, systems=None):
-    """auto_detect_signals(C,L,S) plus rover Doppler on the picked bands."""
-    sigs, sigsb = auto_detect_signals(
-        sig_map_rov, sig_map_base, max_freq=max_freq,
-        required=(uTYP.C, uTYP.L, uTYP.S), systems=systems, strict_freq=False)
-    picks_by_sys = {}
-    for s in sigs:
-        if s.typ != uTYP.L:
-            continue
-        band = int(s.sig) // 100
-        bands = picks_by_sys.setdefault(s.sys, [])
-        if band not in bands:
-            bands.append(band)
-    for sys_id, bands in picks_by_sys.items():
-        rov_d = {int(s.sig) // 100: s for s in sig_map_rov.get(sys_id, {}).values()
-                 if s.typ == uTYP.D}
-        for band in bands:
-            if band in rov_d:
-                sigs.append(rov_d[band])
-    return sigs, sigsb
+    """Select complete rover/base bands and append rover Doppler in phase order."""
+    required = (uTYP.C, uTYP.L, uTYP.S)
+    rover, base, doppler = [], [], []
+    common = sig_map_rov.keys() & sig_map_base.keys()
+    if systems is not None:
+        common.intersection_update(systems)
+    for sys in sorted(common):
+        rov, ref = _signals_by_band(sig_map_rov[sys]), _signals_by_band(sig_map_base[sys])
+        bands = [b for b in rov.keys() & ref.keys()
+                 if all(t in rov[b] and t in ref[b] for t in required)]
+        ordered = [b for b in _BAND_PRIORITY if b in bands]
+        ordered.extend(sorted(set(bands).difference(_BAND_PRIORITY)))
+        for band in ordered[:max_freq]:
+            rover.extend(rov[band][t] for t in required)
+            base.extend(ref[band][t] for t in required)
+            if uTYP.D in rov[band]:
+                doppler.append(rov[band][uTYP.D])
+    return rover + doppler, base

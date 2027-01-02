@@ -1,145 +1,23 @@
-"""Integer ambiguity resolution (LAMBDA and partial AR)."""
+"""Integer ambiguity resolution via GTSAM AmbiguityGraph Z-space PAR."""
 
-from dataclasses import dataclass, field
 import logging
+import os
 
-import gtsam
 import numpy as np
-from cssrlib.core.mlambda import (
-    estimILS,
-    ldldecom,
-    reduction,
-    sr_boost,
-)
 from cssrlib.gnss import sat2prn, uGNSS
 
-from .utils import huber_noise, sorted_amb_items
-from .factors import ref_sat_var_proxy
-
+from .factors import AmbiguityEdge, AmbiguityGraph, GnssPartialAmbiguityParams, MLAMBDA
+from .manifold_ar import ManifoldAmbiguityConditioner
 
 _log = logging.getLogger(__name__)
 
+_MIN_FIX = 12
+_MIN_SATS = 5
+_PAR_P0 = 0.995
 _FFRT_P0 = 0.001        # Teunissen FFRT target failure rate (0.1%)
-_FFRT_MIN_RATIO = 1.5  # Teunissen FFRT lower clamp
-_FFRT_MAX_RATIO = 3.0  # Teunissen FFRT upper clamp (P_f = 0.1%)
+_FFRT_MIN_RATIO = 1.5   # Teunissen FFRT lower clamp
+_FFRT_MAX_RATIO = 3.0   # Teunissen FFRT upper clamp (P_f = 0.1%)
 _SIGMA_HOLD_CYC = 0.01  # DD integer-hold factor sigma [cycles] (~2 mm)
-
-
-# ── Sequential AR problem assembly & conditional update ───────────────
-
-@dataclass
-class ArProblem:
-    """One epoch's float-ambiguity problem, self-contained."""
-
-    keys: list
-    values: dict
-    cov: np.ndarray
-    cross: np.ndarray
-    elevations: dict = field(default_factory=dict)
-    snr: dict = field(default_factory=dict)
-
-
-def build_problem(tc, sat_list, amb_dict, key_pose,
-                  el=None, snr=None, visible_sat_freqs=None, seeded_sat_freqs=None):
-    """Assemble ArProblem from live smoother variables, or None if unposed."""
-    smoother = tc.isam2
-    if smoother is None:
-        return None
-    isam2 = smoother.getISAM2()
-    if isam2 is None:
-        return None
-    est = smoother.calculateEstimate()
-
-    if key_pose is None or not est.exists(key_pose):
-        return None
-
-    key_of = dict(sorted_amb_items(amb_dict))
-    present = {int(s) for s in sat_list}
-    seeded = seeded_sat_freqs or set()
-    cp_visible = visible_sat_freqs or set()
-    keys, values = [], {}
-    for (s, f), k in key_of.items():
-        sf = (int(s), int(f))
-        if (int(s) in present and est.exists(k)
-                and sat2prn(int(s))[0] != uGNSS.GLO
-                and (s, f) not in seeded
-                and (not cp_visible or sf in cp_visible)):
-            keys.append(sf)
-            values[sf] = est.atDouble(k)
-    if len(keys) < 2:
-        return None
-
-    kv = gtsam.KeyVector()
-    kv.append(key_pose)
-    for sf in keys:
-        kv.append(key_of[sf])
-    try:
-        jm = isam2.jointMarginalCovariance(kv)
-    except (RuntimeError, IndexError):
-        return None
-    M = jm.fullMatrix()
-    cov = np.array(M[6:, 6:], dtype=float, copy=True)
-    # GTSAM Pose3 tangent translation is body-local; rotate to ENU to match R_enu2ecef.
-    cross = est.atPose3(key_pose).rotation().matrix() @ M[3:6, 6:]
-
-    if not (np.all(np.isfinite(cov)) and np.all(np.isfinite(cross))):
-        return None
-
-    if el is not None and len(el) == len(sat_list):
-        el_by_sat = {int(s): float(e) for s, e in zip(sat_list, el)}
-        elev = {int(s): el_by_sat[int(s)] for s, _ in keys}
-    else:
-        elev = {int(s): float(tc.nav.el[int(s) - 1]) for s, _ in keys}
-
-    if isinstance(snr, dict):
-        snr_dict = {int(s): float(snr.get(int(s), 0.0)) for s, _ in keys}
-    elif snr is not None and len(snr) == len(sat_list):
-        snr_by_sat = {int(s): float(s_val) for s, s_val in zip(sat_list, snr)}
-        snr_dict = {int(s): snr_by_sat[int(s)] for s, _ in keys}
-    else:
-        snr_dict = {}
-
-    return ArProblem(keys=keys, values=values, cov=cov, cross=cross,
-                     elevations=elev, snr=snr_dict)
-
-
-def fixed_state(tc, problem, result):
-    """Conditional position update x - Qab Qb^-1 (y_float - y_fixed) in DD space."""
-    keys, cov, values = problem.keys, problem.cov, problem.values
-    pos_float = tc.nav.x[0:3].copy()
-
-    idx = {sf: i for i, sf in enumerate(keys)}
-    D = np.zeros((len(result.pairs), len(keys)))
-    for row, (ref, tgt) in enumerate(result.pairs):
-        D[row, idx[ref]] = 1.0
-        D[row, idx[tgt]] = -1.0
-    y_float = D @ np.array([values[sf] for sf in keys])
-    y_fixed = result.dd_fixed
-    Qb = D @ cov @ D.T
-    Qab = problem.cross @ D.T
-    try:
-        gain = np.linalg.solve(Qb.T, Qab.T).T
-    except np.linalg.LinAlgError:
-        return pos_float
-    d_enu = gain @ (y_float - y_fixed)
-    return pos_float - tc.R_enu2ecef @ d_enu
-
-
-# ── LAMBDA resolver ───────────────────────────────────────────────────
-
-@dataclass
-class ResolverResult:
-    """Outcome of one resolution attempt."""
-
-    nb: int = 0
-    fixed: dict = field(default_factory=dict)
-    dd_fixed: np.ndarray | None = None
-    s0: float = 0.0
-    s1: float = 0.0
-    pairs: list = field(default_factory=list)
-    thres_used: float = 0.0
-    dropped: int = 0
-
 
 _FFRT_POLY_COEFFS = (
     (-1.94058448e-01, -7.79023476e+00, 1.24231120e+02,
@@ -160,220 +38,95 @@ def ffrt_ratio_threshold(nb: int, p0: float = _FFRT_P0,
     return float(np.clip(th, thresar_min, thresar_max))
 
 
-class AmbiguityResolver:
-    """LAMBDA over a float ambiguity vector and its covariance."""
-
-    min_fix = 12
-    min_sats = 5
-    par_p0 = 0.995
-
-    def __init__(self, thresar=3.0,
-                 el_mask=0.0, thresar_min=0.0, thresar_max=0.0):
-        self.thresar = float(thresar)
-        self.el_mask = float(el_mask)
-        self.thresar_min = float(thresar_min)
-        self.thresar_max = float(thresar_max)
-
-    def ratio_threshold(self, nb):
-        """Ratio-test threshold for ``nb`` DD candidates.
-
-        Uses ``thresar`` as a fixed threshold when ``thresar_min == thresar_max``;
-        otherwise treats ``thresar`` as the FFRT failure-rate parameter ``p0`` in
-        the fitted rational polynomial clamped to ``[thresar_min, thresar_max]``.
-        """
-        if self.thresar_min == self.thresar_max:
-            return self.thresar
-        return ffrt_ratio_threshold(
-            nb, p0=self.thresar,
-            thresar_min=self.thresar_min, thresar_max=self.thresar_max)
-
-    def double_difference(self, keys, elevations, snr=None):
-        """Pick a reference per (constellation, frequency) and pair the rest.
-
-        Variance proxy: σ² ∝ snr_var_scale(snr) / sin²(el).
-        With snr=0 the SNR term clips to unity, reducing to elevation-only selection.
-        """
-        snr_map = snr or {}
-        by_group = {}
-        for sat, freq in keys:
-            if elevations.get(int(sat), -np.inf) < self.el_mask:
-                continue
-            sys_i, _ = sat2prn(int(sat))
-            by_group.setdefault((sys_i, int(freq)), []).append((int(sat), int(freq)))
-        pairs = []
-        for group in sorted(by_group):
-            members = sorted(by_group[group])
-            if len(members) < 2:
-                continue
-            ref = min(members, key=lambda k: ref_sat_var_proxy(
-                elevations.get(k[0], 0.0), snr_map.get(k[0], 0.0)))
-            for key in members:
-                if key != ref:
-                    pairs.append((ref, key))
-        return pairs
-
-    def resolve(self, float_values, covariance, keys, elevations,
-                allow_partial=False, snr=None):
-        """Fix the ambiguities."""
-        keys = list(keys)
-        snr_dict = snr or {}
-        pairs = self.double_difference(keys, elevations, snr_dict)
-        full_sats = {s for ref, tgt in pairs for s in (ref[0], tgt[0])}
-        if len(pairs) < self.min_fix or len(full_sats) < self.min_sats:
-            return ResolverResult(pairs=pairs)
-
-        index = {k: i for i, k in enumerate(keys)}
-        D = np.zeros((len(pairs), len(keys)))
-        for row, (ref, tgt) in enumerate(pairs):
-            D[row, index[ref]] = 1.0
-            D[row, index[tgt]] = -1.0
-
-        x = np.array([float_values[k] for k in keys], dtype=float)
-        y = D @ x
-        Q = D @ np.asarray(covariance, dtype=float) @ D.T
-
-        L, d = ldldecom(Q)
-        L, d, Z = reduction(L, d)
-        iZt = np.round(np.linalg.inv(Z.T))
-        z = Z.T @ y
-        zfix, sqnorms = estimILS(L, d, z, 2)
-        sqnorm_best = float(sqnorms[0]) if len(sqnorms) > 0 else 0.0
-        sqnorm_second = float(sqnorms[1]) if len(sqnorms) > 1 else 0.0
-        if sqnorm_best <= 1e-12 * max(sqnorm_second, 1.0):
-            sqnorm_best = 0.0
-        thres = self.ratio_threshold(len(pairs))
-        result = ResolverResult(
-            s0=sqnorm_best, s1=sqnorm_second, pairs=pairs, thres_used=thres)
-        if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best < thres:
-            par = self._partial(L, d, iZt, z, pairs) if allow_partial else None
-            if par is None:
-                return result
-            (dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k) = par
-            result.s0, result.s1 = sqnorm_best, sqnorm_second
-            result.thres_used = thres
-            result.dropped = k
-            result.nb = nb
-            result.dd_fixed = dd_fixed_vec
-            result.fixed = self._restore_sd(pairs, float_values, dd_fixed_vec)
-            return result
-
-        result.nb = len(pairs)
-        result.dd_fixed = iZt @ zfix[:, 0]
-        result.fixed = self._restore_sd(pairs, float_values, result.dd_fixed)
-        return result
-
-    @staticmethod
-    def _restore_sd(pairs, float_values, bvec):
-        fixed = {}
-        for row, (ref, tgt) in enumerate(pairs):
-            fixed.setdefault(ref, float_values[ref])
-            fixed[tgt] = fixed[ref] - float(bvec[row])
-        return fixed
-
-    def _partial(self, L, d, iZt, z, pairs):
-        """Partial AR: drop weakest decorrelated components until sr >= par_p0, then conditional-update."""
-        n = len(z)
-        if n <= self.min_fix:
-            return None
-        Qz = L.T @ np.diag(d) @ L
-
-        # Drop lowest-precision decorrelated components until bootstrapped SR >= par_p0
-        kmax = n - self.min_fix
-        k = 1
-        while k < kmax and sr_boost(d[k:]) < self.par_p0:
-            k += 1
-        if sr_boost(d[k:]) < self.par_p0:
-            return None
-        # Search for largest subset passing the ratio test, then conditionally update dropped ones
-        for k in range(k, kmax + 1):
-            int_rows = np.all(iZt[:, :k] == 0.0, axis=1)
-            fixed_sats = {
-                s for row, (ref, tgt) in enumerate(pairs)
-                if int_rows[row] for s in (ref[0], tgt[0])
-            }
-            if len(fixed_sats) < self.min_sats:
-                return None
-            zpar, sq = estimILS(L[k:, k:], d[k:], z[k:], 2)
-            sqnorm_best, sqnorm_second = float(sq[0]), float(sq[1])
-            nb = n - k
-            thres = self.ratio_threshold(nb)
-            if sqnorm_best > 0.0 and sqnorm_second / sqnorm_best >= thres:
-                QP = np.linalg.solve(Qz[k:, k:].T, Qz[:k, k:].T).T
-                zc = z[:k] - QP @ (z[k:] - zpar[:, 0])
-                dd_fixed_vec = iZt @ np.concatenate((zc, zpar[:, 0]))
-                return dd_fixed_vec, nb, sqnorm_best, sqnorm_second, thres, k
-        return None
+def partial_params(ratio=None):
+    """Use the same success and ratio tests for full and partial fixes."""
+    params = GnssPartialAmbiguityParams(
+        _PAR_P0, _FFRT_MAX_RATIO if ratio is None else ratio, _MIN_FIX,
+        MLAMBDA)
+    if ratio is None:
+        params.ratioThresholdFn = lambda nb, _ps: ffrt_ratio_threshold(nb)
+    return params
 
 
-# ── Sequential AR entry point ─────────────────────────────────────────
-
-def _hold_fixed_dd(tc, amb_dict, res):
-    """Feed full-AR DD integer constraints back into the smoother."""
-    if res.dd_fixed is None:
-        return
-    key_of = dict(sorted_amb_items(amb_dict))
-    est = tc.isam2.calculateEstimate()
-    if hasattr(tc, "_pending_hold_factors"):
-        for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
-            kr, kt = key_of.get(ref), key_of.get(tgt)
-            if kr is not None and kt is not None and est.exists(kr) and est.exists(kt):
-                tc._pending_hold_factors.append((kt, kr, float(round(b_val))))
-        return
-    hold_graph = gtsam.NonlinearFactorGraph()
-    noise = huber_noise(_SIGMA_HOLD_CYC)
-    for (ref, tgt), b_val in zip(res.pairs, res.dd_fixed):
-        kr, kt = key_of.get(ref), key_of.get(tgt)
-        if kr is not None and kt is not None and est.exists(kr) and est.exists(kt):
-            hold_graph.add(gtsam.BetweenFactorDouble(
-                kt, kr, float(round(b_val)), noise))
-    if hold_graph.size() > 0:
-        tc.isam2.update(hold_graph, gtsam.Values(),
-                        gtsam.FixedLagSmootherKeyTimestampMap())
+def enough_satellites(satellites):
+    return len(set(satellites)) >= _MIN_SATS
 
 
-def _resolve(tc, sat_list, amb_dict, key_pose, el=None, snr=None,
-             visible_sat_freqs=None, seeded_sat_freqs=None, allow_partial=False):
-    """Run LAMBDA over the smoother's joint marginals. Returns (n_fixed, fixed_pos)."""
-    problem = build_problem(
-        tc, sat_list, amb_dict, key_pose,
-        el=el, snr=snr, visible_sat_freqs=visible_sat_freqs,
-        seeded_sat_freqs=seeded_sat_freqs)
-    if problem is None:
+def _ambiguity_bands(keys, elevations, el_mask):
+    """One parallel-edge group per constellation and frequency, no pivot selection."""
+    bands = {}
+    for sat, freq in sorted(keys):
+        system = sat2prn(int(sat))[0]
+        if system != uGNSS.GLO and elevations.get(sat, -np.inf) >= el_mask:
+            bands.setdefault((system, freq), []).append((sat, freq))
+    return [members for members in bands.values() if len(members) >= 2]
+
+
+def ambiguity_graph(bands):
+    """Represent each receiver-differenced ambiguity by one parallel edge."""
+    return AmbiguityGraph([AmbiguityEdge(0, 0, band, key)
+                           for band, keys in enumerate(bands) for key in keys])
+
+
+def cycle_indices(basis):
+    """Return the negative and positive edge columns for each two-edge cycle."""
+    neg, pos = basis.argmin(axis=1), basis.argmax(axis=1)
+    rows = np.arange(len(basis))
+    if (np.count_nonzero(basis) != 2 * len(basis) or
+            np.any(basis[rows, neg] != -1) or np.any(basis[rows, pos] != 1)):
+        raise ValueError("Expected two-edge ambiguity cycles")
+    return neg, pos
+
+
+def _hold_constraints(amb_graph, integers):
+    """BetweenFactorDouble(a, b, n) enforces b - a = n."""
+    keys = [edge.key for edge in amb_graph.edges()]
+    neg, pos = cycle_indices(amb_graph.cycleBasis())
+    return [(keys[i], keys[j], float(n)) for i, j, n in zip(neg, pos, integers, strict=True)]
+
+
+def _resolve(tc, sat, el, active, key_pose):
+    """Resolve only continuing, unflagged arcs in the current smoother estimate."""
+    est = tc._last_estimate
+    if not active or not est.exists(key_pose):
         return 0, None
-    resolver = AmbiguityResolver(
-        thresar=_FFRT_P0,
-        el_mask=float(tc.nav.elmaskar),
-        thresar_min=_FFRT_MIN_RATIO,
-        thresar_max=_FFRT_MAX_RATIO)
-    res = resolver.resolve(problem.values, problem.cov, problem.keys,
-                           problem.elevations, allow_partial=allow_partial,
-                           snr=problem.snr)
-    if res.nb <= 0:
+    if isinstance(el, dict):
+        elevations = el
+    elif el is not None and len(el) == len(sat):
+        elevations = dict(zip(sat, el))
+    else:
+        elevations = {s: tc.nav.el[s - 1] for s in sat}
+    keys = [sf for sf, key in active.items() if est.exists(key)]
+    bands = _ambiguity_bands(keys, elevations, float(tc.nav.elmaskar))
+    if not enough_satellites(s for group in bands for s, _ in group):
         return 0, None
-    fixed_pos = fixed_state(tc, problem, res)
-    if tc.nav.armode >= 2 and res.dropped == 0:
-        _hold_fixed_dd(tc, amb_dict, res)
-    return res.nb, fixed_pos
+    amb_graph = ambiguity_graph([[active[sf] for sf in group] for group in bands])
+    isam2 = tc.isam2.getISAM2()
+    if len(amb_graph.cycleBasis()) < _MIN_FIX:
+        return 0, None
+
+    cond = ManifoldAmbiguityConditioner(amb_graph, isam2, est, [key_pose])
+    res = cond.resolve_partial(partial_params())
+    if res.fixed:
+        state = res.targetState
+    elif os.environ.get("USE_BIE", "1") != "0":
+        state = cond.resolve_hybrid(int(os.environ.get("BIE_K", "10"))).bieState()
+    else:
+        return 0, None
+
+    position = tc._antenna_ecef(cond.retract(state).atPose3(key_pose))
+    if res.fixed and tc.nav.armode >= 2 and res.numFixed == res.numTotal:
+        integers = np.rint(np.linalg.solve(res.zTransform, res.fixedZ))
+        tc._pending_hold_factors.extend(_hold_constraints(amb_graph, integers))
+    return int(res.numFixed) if res.fixed else 0, position
 
 
-def run_ar(tc, sat, el, amb_dict, key_pose=None, snr=None,
-           visible_sat_freqs=None, seeded_sat_freqs=None):
-    """Run LAMBDA AR (full fix, then partial-AR fallback). Returns (n_fixed, fixed_pos)."""
+def run_ar(tc, sat, el, active, key_pose):
+    """Return the number of fixed combinations and the FIX or BIE position."""
     if tc.nav.armode == 0:
         return 0, None
-
-    sat_list = [int(x) for x in sat]
     try:
-        n_fixed, fixed_pos = _resolve(
-            tc, sat_list, amb_dict, key_pose, el=el, snr=snr,
-            visible_sat_freqs=visible_sat_freqs,
-            seeded_sat_freqs=seeded_sat_freqs, allow_partial=True)
+        return _resolve(tc, sat, el, active, key_pose)
     except Exception as ex:
         _log.warning("run_ar failed: %s", ex)
         return 0, None
-
-    if n_fixed <= 0 or fixed_pos is None:
-        return 0, None
-
-    tc.nav.smode = 4
-    return n_fixed, fixed_pos

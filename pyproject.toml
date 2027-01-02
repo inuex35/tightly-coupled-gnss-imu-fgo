@@ -1,10 +1,10 @@
 [build-system]
-requires = ["scikit-build-core>=0.9"]
-build-backend = "scikit_build_core.build"
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "gnss-fgo"
-version = "1.1.1"
+version = "1.2.0"
 description = "Tightly coupled GNSS RTK + IMU on GTSAM factor graphs"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,7 +12,7 @@ requires-python = ">=3.11"
 authors = [{ name = "inuex35" }]
 dependencies = [
     "numpy",
-    "cssrlib @ git+https://github.com/inuex35/cssrlib-numba.git@feat/cpp-backend",
+    "cssrlib @ git+https://github.com/inuex35/cssrlib-numba.git@55ca1c875a8fbbbb55d71c6346977eb612fe1574",
     # gtsam-develop is installed separately (pip install gtsam-develop).
 ]
 
@@ -22,7 +22,5 @@ plot = ["matplotlib"]
 [project.urls]
 Repository = "https://github.com/inuex35/tightly-coupled-gnss-imu-fgo"
 
-[tool.scikit-build]
-cmake.version = ">=3.22"
-cmake.build-type = "Release"
-wheel.packages = ["src/gnss_fgo"]
+[tool.setuptools.packages.find]
+where = ["src"]
