@@ -48,7 +48,7 @@ the aligned error is not absolute positioning accuracy.
 
 ## Trajectories and error
 
-Left: FIX/FLOAT, middle: GT-matched raw 3D error (color clipped at 3 m), right: unclipped error vs time. Black: ground truth; green: FIX.
+Top: FIX/FLOAT status. Bottom: GT-matched raw 3D error (color clipped at 0.5 m).
 
 ### Tokyo — sequential
 
